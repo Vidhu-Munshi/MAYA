@@ -12,6 +12,12 @@ Install the Rust toolchain, then run a source file with:
 cargo run -- examples/hello.maya
 ```
 
+Try the built-in and project-local imports with:
+
+```text
+cargo run -- examples/modules.maya
+```
+
 Run the tests with `cargo test`.
 
 ## First syntax
@@ -25,10 +31,18 @@ while (count < 3) {
 ```
 
 The initial version supports integer and boolean values, variables, arithmetic,
-comparisons, `print(...)`, and `while (...) { ... }` blocks. Simple statements
-end with a semicolon; spaces and line breaks between tokens are flexible.
-`let` binds or rebinds a variable, and assignment updates an existing variable.
-Comments can start with `#` or `//`.
+comparisons, `print(...)`, `while (...) { ... }` blocks, and functions with
+typed parameters. Simple statements end with a semicolon; braces define blocks,
+so indentation is only for readability. `let` binds or rebinds a variable, and
+assignment updates an existing variable. Comments can start with `#` or `//`.
+
+Imports use `import math;` for the built-in math functions (`abs`, `min`, and
+`max`), or `import helpers;` to load `helpers.maya` from the same project
+directory. Imported files may contain imports and function definitions only.
+Functions use `def add(int a, int b) { return a + b; }`; the return value's type
+is inferred.
+
+`examples/modules.maya` imports `math` and the adjacent `helpers.maya` file.
 
 The lexer also recognizes C23 keywords and Java SE 25 reserved and contextual
 keywords. Java contextual words are reserved everywhere in MAYA. These words
@@ -37,13 +51,14 @@ literal but is not implemented. The inventory follows the
 [C keyword list](https://en.cppreference.com/w/c/keyword) and
 [Java Language Specification, section 3.9](https://docs.oracle.com/javase/specs/jls/se25/html/jls-3.html#jls-3.9).
 
-Language programs currently have no file, network, process, or native-code
-access. Execution is limited to 100,000 statements to stop endless loops.
+Language programs have no general file, network, process, or native-code
+access. Explicit imports can load project-local `.maya` modules. Execution is
+limited to 100,000 statements and function calls have a depth limit.
 This prototype is not a security guarantee and does not provide Rust's
 compile-time guarantees or native-code performance; those require separate
 design work.
 
 Hindi/Devanagari keywords, additional control flow (including `for` and
-`do-while`), a native compiler, and GUI APIs are not implemented yet. A future
-GUI layer could expose Swing-style APIs; Swing itself is built on AWT, even if
-the language chooses not to expose AWT APIs directly.
+`do-while`), a native compiler, and GUI APIs are not implemented yet. Future
+GUI APIs will expose Swing-style components only; low-level desktop APIs will
+not be part of the MAYA language interface.

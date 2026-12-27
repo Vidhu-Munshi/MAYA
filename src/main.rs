@@ -1,7 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fmt::Write as FmtWrite;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::process;
 
 const MAX_STEPS: usize = 100_000;
@@ -123,6 +124,9 @@ enum TokenKind {
     ReservedKeyword(String),
     Number(i64),
     Null,
+    Import,
+    Def,
+    Return,
     Let,
     While,
     Print,
@@ -143,6 +147,8 @@ enum TokenKind {
     RightParen,
     LeftBrace,
     RightBrace,
+    Comma,
+    Dot,
     Semicolon,
     Eof,
 }
@@ -181,6 +187,8 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                 ')' => Some(TokenKind::RightParen),
                 '{' => Some(TokenKind::LeftBrace),
                 '}' => Some(TokenKind::RightBrace),
+                ',' => Some(TokenKind::Comma),
+                '.' => Some(TokenKind::Dot),
                 ';' => Some(TokenKind::Semicolon),
                 '=' if chars.get(i + 1) == Some(&'=') => {
                     i += 1;
@@ -250,6 +258,9 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                     i += 7;
                 }
                 let kind = match name.as_str() {
+                    "import" => TokenKind::Import,
+                    "def" => TokenKind::Def,
+                    "return" => TokenKind::Return,
                     "let" => TokenKind::Let,
                     "while" => TokenKind::While,
                     "print" => TokenKind::Print,
@@ -288,6 +299,7 @@ enum Expr {
     Integer(i64),
     Boolean(bool),
     Variable(String),
+    Call(String, Vec<Expr>),
     UnaryMinus(Box<Expr>),
     Binary(Box<Expr>, BinaryOp, Box<Expr>),
 }
@@ -312,20 +324,130 @@ enum Stmt {
     Assign(String, Expr),
     Print(Expr),
     While(Expr, Vec<Stmt>),
+    Return(Expr),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ValueType {
+    Integer,
+    Boolean,
+}
+
+#[derive(Clone, Debug)]
+struct Function {
+    parameters: Vec<(String, ValueType)>,
+    body: Vec<Stmt>,
+    module: Option<String>,
+}
+
+#[derive(Debug)]
+struct Program {
+    imports: Vec<String>,
+    functions: HashMap<String, Function>,
+    statements: Vec<Stmt>,
 }
 
 struct Parser {
     tokens: Vec<Token>,
     current: usize,
+    in_function: bool,
 }
 
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, current: 0 }
+        Self {
+            tokens,
+            current: 0,
+            in_function: false,
+        }
     }
 
-    fn parse(&mut self) -> Result<Vec<Stmt>, String> {
-        self.parse_statements(false)
+    fn parse(&mut self) -> Result<Program, String> {
+        let mut program = Program {
+            imports: Vec::new(),
+            functions: HashMap::new(),
+            statements: Vec::new(),
+        };
+        let mut code_started = false;
+        while !matches!(&self.peek().kind, TokenKind::Eof) {
+            match self.peek().kind.clone() {
+                TokenKind::Import if !code_started => {
+                    program.imports.push(self.import_declaration()?)
+                }
+                TokenKind::Import => {
+                    return Err(self.error("imports must appear before declarations and code"))
+                }
+                TokenKind::Def => {
+                    code_started = true;
+                    let (name, function) = self.function_declaration()?;
+                    if program.functions.insert(name.clone(), function).is_some() {
+                        return Err(self.error(&format!("function '{name}' is already defined")));
+                    }
+                }
+                _ => {
+                    code_started = true;
+                    program.statements.push(self.statement()?);
+                }
+            }
+        }
+        Ok(program)
+    }
+
+    fn import_declaration(&mut self) -> Result<String, String> {
+        self.advance();
+        let module = self.identifier("expected a module name after 'import'")?;
+        self.consume(TokenKind::Semicolon, "expected ';' after import")?;
+        Ok(module)
+    }
+
+    fn function_declaration(&mut self) -> Result<(String, Function), String> {
+        self.advance();
+        let name = self.identifier("expected a function name after 'def'")?;
+        self.consume(TokenKind::LeftParen, "expected '(' after function name")?;
+        let mut parameters: Vec<(String, ValueType)> = Vec::new();
+        if !self.matches(&TokenKind::RightParen) {
+            loop {
+                let value_type = match self.peek().kind.clone() {
+                    TokenKind::ReservedKeyword(ref name) if name == "int" => {
+                        self.advance();
+                        ValueType::Integer
+                    }
+                    TokenKind::ReservedKeyword(ref name) if name == "bool" => {
+                        self.advance();
+                        ValueType::Boolean
+                    }
+                    TokenKind::ReservedKeyword(name) => {
+                        return Err(self.error(&format!(
+                            "parameter type '{name}' is recognized but not supported"
+                        )))
+                    }
+                    _ => return Err(self.error("expected a parameter type such as 'int' or 'bool'")),
+                };
+                let parameter = self.identifier("expected a parameter name after its type")?;
+                if parameters.iter().any(|(existing, _)| existing == &parameter) {
+                    return Err(self.error(&format!(
+                        "parameter '{parameter}' is declared more than once"
+                    )));
+                }
+                parameters.push((parameter, value_type));
+                if self.matches(&TokenKind::RightParen) {
+                    break;
+                }
+                self.consume(TokenKind::Comma, "expected ',' between parameters")?;
+            }
+        }
+        self.consume(TokenKind::LeftBrace, "expected '{' before function body")?;
+        self.in_function = true;
+        let body = self.parse_statements(true);
+        self.in_function = false;
+        Ok((
+            name,
+            Function {
+                parameters,
+                body: body?,
+                module: None,
+            },
+        ))
     }
 
     fn parse_statements(&mut self, in_block: bool) -> Result<Vec<Stmt>, String> {
@@ -385,6 +507,15 @@ impl Parser {
                 "keyword '{name}' is recognized but not implemented yet"
             ))),
             TokenKind::Null => Err(self.error("null literal is recognized but not implemented yet")),
+            TokenKind::Return if self.in_function => {
+                self.advance();
+                let value = self.expression()?;
+                self.consume(TokenKind::Semicolon, "expected ';' after return value")?;
+                Ok(Stmt::Return(value))
+            }
+            TokenKind::Return => Err(self.error("'return' can only be used inside a function")),
+            TokenKind::Import => Err(self.error("'import' is only allowed at the top level")),
+            TokenKind::Def => Err(self.error("functions can only be defined at the top level")),
             _ => Err(self.error("expected 'let', 'print', 'while', or variable assignment")),
         }
     }
@@ -456,7 +587,21 @@ impl Parser {
                 "line {}, column {}: null literal is recognized but not implemented yet",
                 token.line, token.column
             )),
-            TokenKind::Identifier(name) => Ok(Expr::Variable(name)),
+            TokenKind::Identifier(mut name) => {
+                if self.matches(&TokenKind::Dot) {
+                    name.push('.');
+                    name.push_str(&self.identifier("expected a function name after '.'")?);
+                    self.consume(
+                        TokenKind::LeftParen,
+                        "expected '(' after qualified function name",
+                    )?;
+                    return Ok(Expr::Call(name, self.arguments()?));
+                }
+                if self.matches(&TokenKind::LeftParen) {
+                    return Ok(Expr::Call(name, self.arguments()?));
+                }
+                Ok(Expr::Variable(name))
+            }
             TokenKind::ReservedKeyword(name) => Err(format!(
                 "line {}, column {}: keyword '{name}' is recognized but not implemented yet",
                 token.line, token.column
@@ -470,6 +615,20 @@ impl Parser {
                 "line {}, column {}: expected an expression",
                 token.line, token.column
             )),
+        }
+    }
+
+    fn arguments(&mut self) -> Result<Vec<Expr>, String> {
+        let mut arguments = Vec::new();
+        if self.matches(&TokenKind::RightParen) {
+            return Ok(arguments);
+        }
+        loop {
+            arguments.push(self.expression()?);
+            if self.matches(&TokenKind::RightParen) {
+                return Ok(arguments);
+            }
+            self.consume(TokenKind::Comma, "expected ',' between arguments")?;
         }
     }
 
@@ -542,52 +701,173 @@ impl std::fmt::Display for Value {
     }
 }
 
-fn execute(statements: &[Stmt]) -> Result<String, String> {
-    let mut variables = HashMap::new();
-    let mut output = String::new();
-    let mut steps_left = MAX_STEPS;
-    execute_statements(statements, &mut variables, &mut output, &mut steps_left)?;
-    Ok(output)
+const MAX_CALL_DEPTH: usize = 64;
+const MAX_IMPORTED_MODULES: usize = 256;
+
+struct Runtime {
+    functions: HashMap<String, Function>,
+    modules: HashSet<String>,
+    module_stack: Vec<Option<String>>,
+    output: String,
+    steps_left: usize,
+    call_depth: usize,
 }
 
-fn execute_statements(
-    statements: &[Stmt],
-    variables: &mut HashMap<String, Value>,
-    output: &mut String,
-    steps_left: &mut usize,
-) -> Result<(), String> {
-    for statement in statements {
-        if *steps_left == 0 {
-            return Err(format!(
-                "execution stopped after reaching the {MAX_STEPS}-statement limit"
-            ));
+impl Runtime {
+    fn new(functions: HashMap<String, Function>, modules: HashSet<String>) -> Self {
+        Self {
+            functions,
+            modules,
+            module_stack: Vec::new(),
+            output: String::new(),
+            steps_left: MAX_STEPS,
+            call_depth: 0,
         }
-        *steps_left -= 1;
+    }
 
-        match statement {
-            Stmt::Let(name, expr) => {
-                let value = evaluate(expr, variables)?;
-                variables.insert(name.clone(), value);
+    fn execute_statements(
+        &mut self,
+        statements: &[Stmt],
+        variables: &mut HashMap<String, Value>,
+    ) -> Result<Option<Value>, String> {
+        for statement in statements {
+            if self.steps_left == 0 {
+                return Err(format!(
+                    "execution stopped after reaching the {MAX_STEPS}-statement limit"
+                ));
             }
-            Stmt::Assign(name, expr) => {
-                if !variables.contains_key(name) {
-                    return Err(format!("cannot assign to undefined variable '{name}'"));
+            self.steps_left -= 1;
+
+            match statement {
+                Stmt::Let(name, expr) => {
+                    let value = self.evaluate(expr, variables)?;
+                    variables.insert(name.clone(), value);
                 }
-                let value = evaluate(expr, variables)?;
-                variables.insert(name.clone(), value);
-            }
-            Stmt::Print(expr) => {
-                writeln!(output, "{}", evaluate(expr, variables)?)
-                    .expect("writing to a String cannot fail");
-            }
-            Stmt::While(condition, body) => {
-                while truthy(evaluate(condition, variables)?)? {
-                    execute_statements(body, variables, output, steps_left)?;
+                Stmt::Assign(name, expr) => {
+                    if !variables.contains_key(name) {
+                        return Err(format!("cannot assign to undefined variable '{name}'"));
+                    }
+                    let value = self.evaluate(expr, variables)?;
+                    variables.insert(name.clone(), value);
                 }
+                Stmt::Print(expr) => {
+                    let value = self.evaluate(expr, variables)?;
+                    writeln!(self.output, "{value}")
+                        .expect("writing to a String cannot fail");
+                }
+                Stmt::While(condition, body) => {
+                    while truthy(self.evaluate(condition, variables)?)? {
+                        if let Some(value) = self.execute_statements(body, variables)? {
+                            return Ok(Some(value));
+                        }
+                    }
+                }
+                Stmt::Return(expr) => {
+                    return Ok(Some(self.evaluate(expr, variables)?));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn evaluate(
+        &mut self,
+        expr: &Expr,
+        variables: &mut HashMap<String, Value>,
+    ) -> Result<Value, String> {
+        match expr {
+            Expr::Integer(value) => Ok(Value::Integer(*value)),
+            Expr::Boolean(value) => Ok(Value::Boolean(*value)),
+            Expr::Variable(name) => variables
+                .get(name)
+                .copied()
+                .ok_or_else(|| format!("undefined variable '{name}'")),
+            Expr::Call(name, arguments) => self.call(name, arguments, variables),
+            Expr::UnaryMinus(expr) => match self.evaluate(expr, variables)? {
+                Value::Integer(value) => value
+                    .checked_neg()
+                    .map(Value::Integer)
+                    .ok_or_else(|| "integer overflow".to_string()),
+                Value::Boolean(_) => Err("unary '-' requires an integer".to_string()),
+            },
+            Expr::Binary(left, op, right) => {
+                let left = self.evaluate(left, variables)?;
+                let right = self.evaluate(right, variables)?;
+                evaluate_binary(left, *op, right)
             }
         }
     }
-    Ok(())
+
+    fn call(
+        &mut self,
+        name: &str,
+        arguments: &[Expr],
+        caller_variables: &mut HashMap<String, Value>,
+    ) -> Result<Value, String> {
+        if self.call_depth >= MAX_CALL_DEPTH {
+            return Err(format!("maximum function call depth ({MAX_CALL_DEPTH}) exceeded"));
+        }
+        if let Some((module, _)) = name.split_once('.') {
+            if !self.modules.contains(module) {
+                return Err(format!("module '{module}' has not been imported"));
+            }
+        }
+        let values = arguments
+            .iter()
+            .map(|argument| self.evaluate(argument, caller_variables))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        if let Some((module, function_name)) = name.split_once('.') {
+            if module == "math" {
+                return call_math(function_name, &values);
+            }
+        }
+
+        let lookup = if !name.contains('.') {
+            self.module_stack
+                .last()
+                .and_then(|module| module.as_ref())
+                .map(|module| format!("{module}.{name}"))
+                .filter(|candidate| self.functions.contains_key(candidate))
+                .unwrap_or_else(|| name.to_string())
+        } else {
+            name.to_string()
+        };
+        let function = self
+            .functions
+            .get(&lookup)
+            .cloned()
+            .ok_or_else(|| format!("undefined function '{name}'"))?;
+
+        if values.len() != function.parameters.len() {
+            return Err(format!(
+                "function '{name}' expects {} argument(s), got {}",
+                function.parameters.len(),
+                values.len()
+            ));
+        }
+        for ((parameter, expected), value) in function.parameters.iter().zip(&values) {
+            let matches = matches!(
+                (*expected, *value),
+                (ValueType::Integer, Value::Integer(_)) | (ValueType::Boolean, Value::Boolean(_))
+            );
+            if !matches {
+                return Err(format!(
+                    "argument for '{parameter}' has the wrong type"
+                ));
+            }
+        }
+        let mut local_variables = caller_variables.clone();
+        for ((name, _), value) in function.parameters.iter().zip(values) {
+            local_variables.insert(name.clone(), value);
+        }
+        self.call_depth += 1;
+        self.module_stack.push(function.module.clone());
+        let result = self.execute_statements(&function.body, &mut local_variables);
+        self.module_stack.pop();
+        self.call_depth -= 1;
+        result?.ok_or_else(|| format!("function '{name}' finished without returning a value"))
+    }
 }
 
 fn truthy(value: Value) -> Result<bool, String> {
@@ -597,26 +877,21 @@ fn truthy(value: Value) -> Result<bool, String> {
     }
 }
 
-fn evaluate(expr: &Expr, variables: &HashMap<String, Value>) -> Result<Value, String> {
-    match expr {
-        Expr::Integer(value) => Ok(Value::Integer(*value)),
-        Expr::Boolean(value) => Ok(Value::Boolean(*value)),
-        Expr::Variable(name) => variables
-            .get(name)
-            .copied()
-            .ok_or_else(|| format!("undefined variable '{name}'")),
-        Expr::UnaryMinus(expr) => match evaluate(expr, variables)? {
-            Value::Integer(value) => value
-                .checked_neg()
-                .map(Value::Integer)
-                .ok_or_else(|| "integer overflow".to_string()),
-            Value::Boolean(_) => Err("unary '-' requires an integer".to_string()),
-        },
-        Expr::Binary(left, op, right) => {
-            let left = evaluate(left, variables)?;
-            let right = evaluate(right, variables)?;
-            evaluate_binary(left, *op, right)
+fn call_math(name: &str, arguments: &[Value]) -> Result<Value, String> {
+    match (name, arguments) {
+        ("abs", [Value::Integer(value)]) => value
+            .checked_abs()
+            .map(Value::Integer)
+            .ok_or_else(|| "integer overflow".to_string()),
+        ("min", [Value::Integer(left), Value::Integer(right)]) => {
+            Ok(Value::Integer((*left).min(*right)))
         }
+        ("max", [Value::Integer(left), Value::Integer(right)]) => {
+            Ok(Value::Integer((*left).max(*right)))
+        }
+        ("abs", _) => Err("math.abs expects one integer argument".to_string()),
+        ("min" | "max", _) => Err(format!("math.{name} expects two integer arguments")),
+        _ => Err(format!("unknown built-in function 'math.{name}'")),
     }
 }
 
@@ -647,9 +922,124 @@ fn checked(value: Option<i64>) -> Result<Value, String> {
 }
 
 fn run(source: &str) -> Result<String, String> {
-    let tokens = lex(source)?;
-    let statements = Parser::new(tokens).parse()?;
-    execute(&statements)
+    let program = Parser::new(lex(source)?).parse()?;
+    execute_program(program, None)
+}
+
+fn run_file(path: &Path, source: &str) -> Result<String, String> {
+    let program = Parser::new(lex(source)?).parse()?;
+    let project_root = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve project directory: {error}"))?;
+    execute_program(program, Some(&project_root))
+}
+
+fn execute_program(program: Program, project_root: Option<&Path>) -> Result<String, String> {
+    let Program {
+        imports,
+        mut functions,
+        statements,
+    } = program;
+    for function in functions.values_mut() {
+        function.module = None;
+    }
+
+    let mut modules = HashSet::new();
+    let mut loaded_modules = HashSet::new();
+    let mut loading_modules = HashSet::new();
+    for module in imports {
+        load_module(
+            &module,
+            project_root,
+            &mut functions,
+            &mut modules,
+            &mut loaded_modules,
+            &mut loading_modules,
+        )?;
+    }
+
+    let mut runtime = Runtime::new(functions, modules);
+    let mut variables = HashMap::new();
+    if runtime
+        .execute_statements(&statements, &mut variables)?
+        .is_some()
+    {
+        return Err("return cannot be used outside a function".to_string());
+    }
+    Ok(runtime.output)
+}
+
+fn load_module(
+    module: &str,
+    project_root: Option<&Path>,
+    functions: &mut HashMap<String, Function>,
+    modules: &mut HashSet<String>,
+    loaded_modules: &mut HashSet<String>,
+    loading_modules: &mut HashSet<String>,
+) -> Result<(), String> {
+    if module == "math" {
+        modules.insert(module.to_string());
+        return Ok(());
+    }
+    if loaded_modules.contains(module) {
+        return Ok(());
+    }
+    if loading_modules.contains(module) {
+        return Err(format!("cyclic import detected for module '{module}'"));
+    }
+    if loaded_modules.len() + loading_modules.len() >= MAX_IMPORTED_MODULES {
+        return Err(format!(
+            "project exceeded the {MAX_IMPORTED_MODULES}-module import limit"
+        ));
+    }
+    let root = project_root.ok_or_else(|| {
+        format!("cannot import local module '{module}' without a source-file path")
+    })?;
+    let mut module_path = PathBuf::from(root);
+    module_path.push(format!("{module}.maya"));
+    let module_path = module_path
+        .canonicalize()
+        .map_err(|error| format!("cannot import '{module}.maya': {error}"))?;
+    if !module_path.starts_with(root) {
+        return Err(format!("module '{module}' is outside the project directory"));
+    }
+
+    loading_modules.insert(module.to_string());
+    let result = (|| {
+        let source = fs::read_to_string(&module_path)
+            .map_err(|error| format!("cannot read module '{module}': {error}"))?;
+        let imported = Parser::new(lex(&source)?).parse()?;
+        if !imported.statements.is_empty() {
+            return Err(format!(
+                "module '{module}' may contain imports and functions, not top-level statements"
+            ));
+        }
+        for dependency in imported.imports {
+            load_module(
+                &dependency,
+                project_root,
+                functions,
+                modules,
+                loaded_modules,
+                loading_modules,
+            )?;
+        }
+        for (name, mut function) in imported.functions {
+            let qualified_name = format!("{module}.{name}");
+            function.module = Some(module.to_string());
+            if functions.insert(qualified_name.clone(), function).is_some() {
+                return Err(format!("function '{qualified_name}' is already defined"));
+            }
+        }
+        Ok(())
+    })();
+    loading_modules.remove(module);
+    result?;
+    modules.insert(module.to_string());
+    loaded_modules.insert(module.to_string());
+    Ok(())
 }
 
 fn main() {
@@ -671,7 +1061,7 @@ fn main() {
             process::exit(1);
         }
     };
-    match run(&source) {
+    match run_file(Path::new(&path), &source) {
         Ok(output) => print!("{output}"),
         Err(error) => {
             eprintln!("{error}");
@@ -682,7 +1072,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_reserved_keyword, lex, run, TokenKind, RESERVED_KEYWORDS};
+    use super::{is_reserved_keyword, lex, run, run_file, TokenKind, RESERVED_KEYWORDS};
 
     #[test]
     fn runs_braced_while_loop_with_semicolons() {
@@ -696,6 +1086,8 @@ mod tests {
             assert!(is_reserved_keyword(word));
             let token = lex(word).unwrap().remove(0);
             let expected = match *word {
+                "import" => TokenKind::Import,
+                "return" => TokenKind::Return,
                 "while" => TokenKind::While,
                 "true" => TokenKind::True,
                 "false" => TokenKind::False,
@@ -722,6 +1114,42 @@ mod tests {
         assert!(run("print(null);")
             .unwrap_err()
             .contains("null literal is recognized but not implemented yet"));
+    }
+
+    #[test]
+    fn runs_typed_functions_without_indentation_rules() {
+        let source = "def add(int a, int b) {return a + b;}\nprint(add(2, 3));\n";
+        assert_eq!(run(source).unwrap(), "5\n");
+    }
+
+    #[test]
+    fn imports_builtin_math_module() {
+        let source = "import math;\nprint(math.max(math.abs(-3), 2));\n";
+        assert_eq!(run(source).unwrap(), "3\n");
+    }
+
+    #[test]
+    fn imports_project_local_maya_module() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("maya-import-test-{unique}"));
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            root.join("utils.maya"),
+            "def add(int a, int b) {return a + b;}\n",
+        )
+        .unwrap();
+        let result = run_file(
+            &root.join("main.maya"),
+            "import utils;\nprint(utils.add(4, 5));\n",
+        );
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(result.unwrap(), "9\n");
     }
 
     #[test]
