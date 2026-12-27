@@ -1123,6 +1123,13 @@ mod tests {
     }
 
     #[test]
+    fn stores_function_result_in_variable_before_printing() {
+        let source =
+            "def add(int a, int b) {return a + b;}\nlet result = add(2, 3);\nprint(result);\n";
+        assert_eq!(run(source).unwrap(), "5\n");
+    }
+
+    #[test]
     fn imports_builtin_math_module() {
         let source = "import math;\nprint(math.max(math.abs(-3), 2));\n";
         assert_eq!(run(source).unwrap(), "3\n");

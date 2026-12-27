@@ -18,6 +18,12 @@ Try the built-in and project-local imports with:
 cargo run -- examples/modules.maya
 ```
 
+Store a function result in a variable before printing it with:
+
+```text
+cargo run -- examples/variables.maya
+```
+
 Run the tests with `cargo test`.
 
 ## First syntax
