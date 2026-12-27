@@ -6,10 +6,123 @@ use std::process;
 
 const MAX_STEPS: usize = 100_000;
 
+const RESERVED_KEYWORDS: &[&str] = &[
+    "abstract",
+    "alignas",
+    "alignof",
+    "assert",
+    "auto",
+    "bool",
+    "boolean",
+    "break",
+    "byte",
+    "case",
+    "catch",
+    "char",
+    "class",
+    "const",
+    "constexpr",
+    "continue",
+    "default",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "exports",
+    "extends",
+    "extern",
+    "final",
+    "finally",
+    "float",
+    "for",
+    "goto",
+    "if",
+    "implements",
+    "import",
+    "inline",
+    "instanceof",
+    "int",
+    "interface",
+    "long",
+    "module",
+    "native",
+    "new",
+    "non-sealed",
+    "nullptr",
+    "open",
+    "opens",
+    "package",
+    "permits",
+    "private",
+    "protected",
+    "provides",
+    "public",
+    "record",
+    "register",
+    "requires",
+    "restrict",
+    "return",
+    "sealed",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "static_assert",
+    "strictfp",
+    "struct",
+    "super",
+    "switch",
+    "synchronized",
+    "this",
+    "thread_local",
+    "throw",
+    "throws",
+    "to",
+    "transient",
+    "transitive",
+    "try",
+    "typedef",
+    "typeof",
+    "typeof_unqual",
+    "union",
+    "unsigned",
+    "uses",
+    "var",
+    "void",
+    "volatile",
+    "when",
+    "while",
+    "with",
+    "yield",
+    "_",
+    "_Alignas",
+    "_Alignof",
+    "_Atomic",
+    "_BitInt",
+    "_Bool",
+    "_Complex",
+    "_Decimal32",
+    "_Decimal64",
+    "_Decimal128",
+    "_Generic",
+    "_Imaginary",
+    "_Noreturn",
+    "_Static_assert",
+    "_Thread_local",
+    "true",
+    "false",
+];
+
+fn is_reserved_keyword(word: &str) -> bool {
+    RESERVED_KEYWORDS.contains(&word)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum TokenKind {
     Identifier(String),
+    ReservedKeyword(String),
     Number(i64),
+    Null,
     Let,
     While,
     Print,
@@ -124,13 +237,26 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                 while i < chars.len() && (chars[i] == '_' || chars[i].is_alphanumeric()) {
                     i += 1;
                 }
-                let name: String = chars[start..i].iter().collect();
+                let mut name: String = chars[start..i].iter().collect();
+                if name == "non"
+                    && chars.get(i..).map_or(false, |suffix| {
+                        suffix.starts_with(&['-', 's', 'e', 'a', 'l', 'e', 'd'])
+                    })
+                    && chars
+                        .get(i + 7)
+                        .map_or(true, |next| !next.is_alphanumeric() && *next != '_')
+                {
+                    name.push_str("-sealed");
+                    i += 7;
+                }
                 let kind = match name.as_str() {
                     "let" => TokenKind::Let,
                     "while" => TokenKind::While,
                     "print" => TokenKind::Print,
                     "true" => TokenKind::True,
                     "false" => TokenKind::False,
+                    "null" => TokenKind::Null,
+                    _ if is_reserved_keyword(&name) => TokenKind::ReservedKeyword(name),
                     _ => TokenKind::Identifier(name),
                 };
                 tokens.push(Token {
@@ -255,6 +381,10 @@ impl Parser {
                 self.consume(TokenKind::Semicolon, "expected ';' after assignment")?;
                 Ok(Stmt::Assign(name, value))
             }
+            TokenKind::ReservedKeyword(name) => Err(self.error(&format!(
+                "keyword '{name}' is recognized but not implemented yet"
+            ))),
+            TokenKind::Null => Err(self.error("null literal is recognized but not implemented yet")),
             _ => Err(self.error("expected 'let', 'print', 'while', or variable assignment")),
         }
     }
@@ -322,7 +452,15 @@ impl Parser {
             TokenKind::Number(value) => Ok(Expr::Integer(value)),
             TokenKind::True => Ok(Expr::Boolean(true)),
             TokenKind::False => Ok(Expr::Boolean(false)),
+            TokenKind::Null => Err(format!(
+                "line {}, column {}: null literal is recognized but not implemented yet",
+                token.line, token.column
+            )),
             TokenKind::Identifier(name) => Ok(Expr::Variable(name)),
+            TokenKind::ReservedKeyword(name) => Err(format!(
+                "line {}, column {}: keyword '{name}' is recognized but not implemented yet",
+                token.line, token.column
+            )),
             TokenKind::LeftParen => {
                 let expr = self.expression()?;
                 self.consume(TokenKind::RightParen, "expected ')' after expression")?;
@@ -336,8 +474,13 @@ impl Parser {
     }
 
     fn identifier(&mut self, message: &str) -> Result<String, String> {
-        match self.advance().kind.clone() {
+        let token = self.advance().clone();
+        match token.kind {
             TokenKind::Identifier(name) => Ok(name),
+            TokenKind::ReservedKeyword(name) => Err(format!(
+                "line {}, column {}: keyword '{name}' is recognized but not implemented yet",
+                token.line, token.column
+            )),
             _ => Err(self.error(message)),
         }
     }
@@ -539,12 +682,46 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::run;
+    use super::{is_reserved_keyword, lex, run, TokenKind, RESERVED_KEYWORDS};
 
     #[test]
     fn runs_braced_while_loop_with_semicolons() {
         let source = "let count = 0;\nwhile (count < 3) {\n    print(count);\n    count = count + 1;\n}\n";
         assert_eq!(run(source).unwrap(), "0\n1\n2\n");
+    }
+
+    #[test]
+    fn lexer_recognizes_c_and_java_keywords() {
+        for word in RESERVED_KEYWORDS {
+            assert!(is_reserved_keyword(word));
+            let token = lex(word).unwrap().remove(0);
+            let expected = match *word {
+                "while" => TokenKind::While,
+                "true" => TokenKind::True,
+                "false" => TokenKind::False,
+                _ => TokenKind::ReservedKeyword((*word).to_string()),
+            };
+            assert_eq!(token.kind, expected, "keyword not recognized: {word}");
+        }
+        assert_eq!(
+            lex("non-sealed").unwrap()[0].kind,
+            TokenKind::ReservedKeyword("non-sealed".to_string())
+        );
+        assert_eq!(
+            lex("intValue").unwrap()[0].kind,
+            TokenKind::Identifier("intValue".to_string())
+        );
+        assert_eq!(lex("null").unwrap()[0].kind, TokenKind::Null);
+    }
+
+    #[test]
+    fn reports_recognized_but_unimplemented_keywords() {
+        assert!(run("int count = 0;")
+            .unwrap_err()
+            .contains("keyword 'int' is recognized but not implemented yet"));
+        assert!(run("print(null);")
+            .unwrap_err()
+            .contains("null literal is recognized but not implemented yet"));
     }
 
     #[test]

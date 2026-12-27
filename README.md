@@ -30,6 +30,13 @@ end with a semicolon; spaces and line breaks between tokens are flexible.
 `let` binds or rebinds a variable, and assignment updates an existing variable.
 Comments can start with `#` or `//`.
 
+The lexer also recognizes C23 keywords and Java SE 25 reserved and contextual
+keywords. Java contextual words are reserved everywhere in MAYA. These words
+are recognized but most are not executable yet; `null` is recognized as a
+literal but is not implemented. The inventory follows the
+[C keyword list](https://en.cppreference.com/w/c/keyword) and
+[Java Language Specification, section 3.9](https://docs.oracle.com/javase/specs/jls/se25/html/jls-3.html#jls-3.9).
+
 Language programs currently have no file, network, process, or native-code
 access. Execution is limited to 100,000 statements to stop endless loops.
 This prototype is not a security guarantee and does not provide Rust's
