@@ -18,10 +18,16 @@ Try the built-in and project-local imports with:
 cargo run -- examples/modules.maya
 ```
 
-Try the native single-feature linear regression module with:
+Try the native regression compatibility example with:
 
 ```text
 cargo run -- examples/ml_linear_regression.maya
+```
+
+Try a model with multiple input features with:
+
+```text
+cargo run -- examples/ml_multi_feature.maya
 ```
 
 Store a function result in a variable before printing it with:
@@ -60,9 +66,11 @@ is inferred.
 The native NumPy/scikit-learn compatibility subset supports the example in
 `examples/ml_linear_regression.maya`: `numpy.array`, imported as `np`, and
 `sklearn.linear_model.LinearRegression` with `fit`, `predict`, `coef_`,
-`intercept_`, and `score`. This is a native single-feature regression subset,
-not a full copy of either Python package or a bridge to Python. Lists use
-square brackets and floats such as `1.5`.
+`intercept_`, and `score`. Regression accepts multiple numeric features; see
+`examples/ml_multi_feature.maya`. This is a native implementation of a focused
+API subset, not a full copy of either Python package or a bridge to Python.
+The current least-squares solver requires enough training rows and independent
+features. Lists use square brackets and floats such as `1.5`.
 
 `examples/modules.maya` imports `math` and the adjacent `helpers.maya` file.
 

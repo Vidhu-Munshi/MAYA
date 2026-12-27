@@ -415,7 +415,7 @@ enum ValueType {
 
 #[derive(Clone, Debug, PartialEq)]
 struct LinearModel {
-    slope: f64,
+    coefficients: Vec<f64>,
     intercept: f64,
 }
 
@@ -879,10 +879,18 @@ impl std::fmt::Display for Value {
                 write!(f, "]")
             }
             Value::LinearModel(model) => {
-                write!(f, "LinearModel(slope={}, intercept={})", model.slope, model.intercept)
+                write!(
+                    f,
+                    "LinearModel(coefficients={:?}, intercept={})",
+                    model.coefficients, model.intercept
+                )
             }
             Value::RegressionEstimator(Some(model)) => {
-                write!(f, "LinearRegression(slope={}, intercept={})", model.slope, model.intercept)
+                write!(
+                    f,
+                    "LinearRegression(coefficients={:?}, intercept={})",
+                    model.coefficients, model.intercept
+                )
             }
             Value::RegressionEstimator(None) => write!(f, "LinearRegression(untrained)"),
         }
@@ -1024,7 +1032,13 @@ impl Runtime {
                 let receiver = self.evaluate(receiver, variables)?;
                 match (receiver, member.as_str()) {
                     (Value::RegressionEstimator(Some(model)), "coef_") => {
-                        Ok(Value::List(vec![Value::Float(model.slope)]))
+                        Ok(Value::List(
+                            model
+                                .coefficients
+                                .into_iter()
+                                .map(Value::Float)
+                                .collect(),
+                        ))
                     }
                     (Value::RegressionEstimator(Some(model)), "intercept_") => {
                         Ok(Value::Float(model.intercept))
@@ -1178,7 +1192,7 @@ impl Runtime {
         };
         match (method, arguments.as_slice()) {
             ("fit", [x, y]) => {
-                let x_values = single_feature_matrix(x, "X")?;
+                let x_values = numeric_matrix(x, "X")?;
                 let y_values = numeric_list(y, "y")?;
                 let Value::LinearModel(model) = linear_regression(&x_values, &y_values)? else {
                     unreachable!("linear_regression returns a linear model")
@@ -1191,10 +1205,10 @@ impl Runtime {
             ("predict", [x]) => {
                 let model = fitted_model
                     .ok_or_else(|| "LinearRegression must be fitted before predict".to_string())?;
-                let x_values = single_feature_matrix(x, "X")?;
+                let x_values = numeric_matrix(x, "X")?;
                 x_values
                     .iter()
-                    .map(|x| finite_float(model.slope * x + model.intercept))
+                    .map(|row| predict_row(&model, row))
                     .collect::<Result<Vec<_>, _>>()
                     .map(Value::List)
             }
@@ -1202,20 +1216,20 @@ impl Runtime {
             ("score", [x, y]) => {
                 let model = fitted_model
                     .ok_or_else(|| "LinearRegression must be fitted before score".to_string())?;
-                let x_values = single_feature_matrix(x, "X")?;
+                let x_values = numeric_matrix(x, "X")?;
                 let y_values = numeric_list(y, "y")?;
                 if x_values.len() != y_values.len() || y_values.is_empty() {
                     return Err("LinearRegression.score requires matching, non-empty X and y".to_string());
                 }
                 let mean_y = y_values.iter().sum::<f64>() / y_values.len() as f64;
-                let residual_sum = x_values
-                    .iter()
-                    .zip(&y_values)
-                    .map(|(x, y)| {
-                        let error = y - (model.slope * x + model.intercept);
-                        error * error
-                    })
-                    .sum::<f64>();
+                let mut residual_sum = 0.0;
+                for (row, expected) in x_values.iter().zip(&y_values) {
+                    let Value::Float(prediction) = predict_row(&model, row)? else {
+                        unreachable!("predict_row returns a float")
+                    };
+                    let error = expected - prediction;
+                    residual_sum += error * error;
+                }
                 let total_sum = y_values
                     .iter()
                     .map(|y| {
@@ -1357,56 +1371,173 @@ fn numeric_list(value: &Value, argument_name: &str) -> Result<Vec<f64>, String> 
         .collect()
 }
 
-fn single_feature_matrix(value: &Value, argument_name: &str) -> Result<Vec<f64>, String> {
+fn numeric_matrix(value: &Value, argument_name: &str) -> Result<Vec<Vec<f64>>, String> {
     let Value::List(rows) = value else {
         return Err(format!("{argument_name} must be a two-dimensional array"));
     };
-    rows.iter()
-        .map(|row| match row {
-            Value::List(features) if features.len() == 1 => numeric_value(&features[0])
-                .ok_or_else(|| format!("{argument_name} must contain finite numeric values")),
-            Value::List(_) => Err(format!(
-                "{argument_name} must contain exactly one feature per row"
-            )),
-            _ => Err(format!("{argument_name} must contain rows of numeric values")),
-        })
-        .collect()
+    if rows.is_empty() {
+        return Err(format!("{argument_name} must contain at least one row"));
+    }
+    let mut matrix = Vec::with_capacity(rows.len());
+    let mut feature_count = None;
+    for row in rows {
+        let Value::List(features) = row else {
+            return Err(format!("{argument_name} must contain rows of numeric values"));
+        };
+        if features.is_empty() {
+            return Err(format!("{argument_name} rows must contain at least one feature"));
+        }
+        if feature_count.is_some_and(|count| count != features.len()) {
+            return Err(format!("{argument_name} rows must all have the same number of features"));
+        }
+        feature_count = Some(features.len());
+        matrix.push(
+            features
+                .iter()
+                .map(|value| {
+                    numeric_value(value).ok_or_else(|| {
+                        format!("{argument_name} must contain only finite numbers")
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+    }
+    Ok(matrix)
 }
 
-fn linear_regression(x_values: &[f64], y_values: &[f64]) -> Result<Value, String> {
+fn linear_regression(x_values: &[Vec<f64>], y_values: &[f64]) -> Result<Value, String> {
     if x_values.len() != y_values.len() {
-        return Err("ml.fit requires x and y lists of equal length".to_string());
+        return Err("LinearRegression.fit requires X and y to have equal lengths".to_string());
     }
-    if x_values.len() < 2 {
-        return Err("ml.fit requires at least two data points".to_string());
+    let feature_count = x_values
+        .first()
+        .map(Vec::len)
+        .ok_or_else(|| "LinearRegression.fit requires at least one training row".to_string())?;
+    if feature_count == 0 || x_values.iter().any(|row| row.len() != feature_count) {
+        return Err("LinearRegression.fit requires a rectangular, non-empty X matrix".to_string());
     }
-    let count = x_values.len() as f64;
-    let mean_x = x_values.iter().copied().sum::<f64>() / count;
-    let mean_y = y_values.iter().copied().sum::<f64>() / count;
-    let mut covariance = 0.0;
-    let mut variance = 0.0;
-    for (x, y) in x_values.iter().zip(y_values) {
-        let x_delta = *x - mean_x;
-        let y_delta = *y - mean_y;
-        covariance += x_delta * y_delta;
-        variance += x_delta.powi(2);
+    let row_count = x_values.len();
+    let column_count = feature_count + 1;
+    if row_count < column_count {
+        return Err(format!(
+            "LinearRegression.fit needs at least {column_count} rows for {feature_count} feature(s)"
+        ));
     }
-    if !mean_x.is_finite()
-        || !mean_y.is_finite()
-        || !covariance.is_finite()
-        || !variance.is_finite()
+
+    let mut design = x_values
+        .iter()
+        .map(|row| {
+            let mut augmented = Vec::with_capacity(column_count);
+            augmented.push(1.0);
+            augmented.extend_from_slice(row);
+            augmented
+        })
+        .collect::<Vec<_>>();
+    let mut target = y_values.to_vec();
+    if target.iter().any(|value| !value.is_finite())
+        || design.iter().flatten().any(|value| !value.is_finite())
     {
-        return Err("ml.fit encountered floating-point overflow".to_string());
+        return Err("LinearRegression.fit encountered non-finite data".to_string());
     }
-    if variance == 0.0 {
-        return Err("ml.fit requires varying x values".to_string());
+
+    let scale = design
+        .iter()
+        .flatten()
+        .map(|value| value.abs())
+        .fold(1.0_f64, f64::max);
+    let tolerance = f64::EPSILON * row_count.max(column_count) as f64 * scale;
+    for column in 0..column_count {
+        let norm = design[column..]
+            .iter()
+            .map(|row| row[column] * row[column])
+            .sum::<f64>()
+            .sqrt();
+        if !norm.is_finite() {
+            return Err("LinearRegression.fit encountered floating-point overflow".to_string());
+        }
+        if norm <= tolerance {
+            return Err(if feature_count == 1 {
+                "ml.fit requires varying x values".to_string()
+            } else {
+                "LinearRegression.fit found linearly dependent features".to_string()
+            });
+        }
+
+        let alpha = if design[column][column] >= 0.0 {
+            -norm
+        } else {
+            norm
+        };
+        let mut reflector = design[column..]
+            .iter()
+            .map(|row| row[column])
+            .collect::<Vec<_>>();
+        reflector[0] -= alpha;
+        let reflector_norm = reflector.iter().map(|value| value * value).sum::<f64>();
+        if reflector_norm <= tolerance * tolerance || !reflector_norm.is_finite() {
+            return Err("LinearRegression.fit found linearly dependent features".to_string());
+        }
+
+        for target_column in column..column_count {
+            let projection = reflector
+                .iter()
+                .enumerate()
+                .map(|(offset, value)| value * design[column + offset][target_column])
+                .sum::<f64>()
+                * (2.0 / reflector_norm);
+            for (offset, value) in reflector.iter().enumerate() {
+                design[column + offset][target_column] -= projection * value;
+            }
+        }
+        let projection = reflector
+            .iter()
+            .enumerate()
+            .map(|(offset, value)| value * target[column + offset])
+            .sum::<f64>()
+            * (2.0 / reflector_norm);
+        for (offset, value) in reflector.iter().enumerate() {
+            target[column + offset] -= projection * value;
+        }
+        design[column][column] = alpha;
+        for row in design.iter_mut().skip(column + 1) {
+            row[column] = 0.0;
+        }
     }
-    let slope = covariance / variance;
-    let intercept = mean_y - slope * mean_x;
-    if !slope.is_finite() || !intercept.is_finite() {
-        return Err("ml.fit encountered floating-point overflow".to_string());
+
+    let mut parameters = vec![0.0; column_count];
+    for row in (0..column_count).rev() {
+        let remainder = (row + 1..column_count)
+            .map(|column| design[row][column] * parameters[column])
+            .sum::<f64>();
+        parameters[row] = (target[row] - remainder) / design[row][row];
+        if !parameters[row].is_finite() {
+            return Err("LinearRegression.fit encountered floating-point overflow".to_string());
+        }
     }
-    Ok(Value::LinearModel(LinearModel { slope, intercept }))
+    let intercept = parameters[0];
+    let coefficients = parameters[1..].to_vec();
+    Ok(Value::LinearModel(LinearModel {
+        coefficients,
+        intercept,
+    }))
+}
+
+fn predict_row(model: &LinearModel, row: &[f64]) -> Result<Value, String> {
+    if row.len() != model.coefficients.len() {
+        return Err(format!(
+            "prediction row has {} feature(s), but model expects {}",
+            row.len(),
+            model.coefficients.len()
+        ));
+    }
+    let prediction = model
+        .coefficients
+        .iter()
+        .zip(row)
+        .map(|(coefficient, value)| coefficient * value)
+        .sum::<f64>()
+        + model.intercept;
+    finite_float(prediction)
 }
 
 fn call_ml(name: &str, arguments: &[Value]) -> Result<Value, String> {
@@ -1414,12 +1545,13 @@ fn call_ml(name: &str, arguments: &[Value]) -> Result<Value, String> {
         ("fit", [x_values, y_values]) => {
             let x_values = numeric_list(x_values, "x values")?;
             let y_values = numeric_list(y_values, "y values")?;
-            linear_regression(&x_values, &y_values)
+            let rows = x_values.iter().map(|value| vec![*value]).collect::<Vec<_>>();
+            linear_regression(&rows, &y_values)
         }
         ("predict", [Value::LinearModel(model), x_value]) => {
             let x_value = numeric_value(x_value)
                 .ok_or_else(|| "ml.predict expects a numeric x value".to_string())?;
-            finite_float(model.slope * x_value + model.intercept)
+            predict_row(model, &[x_value])
         }
         ("fit", _) => Err("ml.fit expects two numeric lists".to_string()),
         ("predict", _) => Err("ml.predict expects a model and a numeric x value".to_string()),
@@ -1726,10 +1858,66 @@ print("Intercept:", model.intercept_);
 print("Prediction:", prediction[0]);
 print("R2 Score:", model.score(X, y));
 "#;
-        assert_eq!(
-            run(source).unwrap(),
-            "Slope: 2\nIntercept: 0\nPrediction: 12\nR2 Score: 1\n"
-        );
+        let output = run(source).unwrap();
+        let results = output
+            .lines()
+            .map(|line| {
+                line.split_once(": ")
+                    .unwrap()
+                    .1
+                    .parse::<f64>()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(results.len(), 4);
+        for (actual, expected) in results.iter().zip([2.0, 0.0, 12.0, 1.0]) {
+            assert!((actual - expected).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn fits_multi_feature_linear_regression() {
+        let source = r#"
+import numpy as np;
+from sklearn.linear_model import LinearRegression;
+X = np.array([[1, 0], [0, 1], [1, 1], [2, 1]]);
+y = np.array([4, 3, 6, 9]);
+model = LinearRegression();
+model.fit(X, y);
+prediction = model.predict([[3, 4]]);
+print(model.coef_[0], model.coef_[1], model.intercept_);
+print(prediction[0]);
+print(model.score(X, y));
+"#;
+        let output = run(source).unwrap();
+        let mut lines = output.lines();
+        let coefficients = lines
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .map(|value| value.parse::<f64>().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(coefficients.len(), 3);
+        for (actual, expected) in coefficients.iter().zip([3.0, 2.0, 1.0]) {
+            assert!((actual - expected).abs() < 1e-10);
+        }
+        assert!((lines.next().unwrap().parse::<f64>().unwrap() - 18.0).abs() < 1e-10);
+        assert!((lines.next().unwrap().parse::<f64>().unwrap() - 1.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn rejects_rank_deficient_regression_features() {
+        let source = r#"
+import numpy as np;
+from sklearn.linear_model import LinearRegression;
+X = np.array([[1, 1], [2, 2], [3, 3]]);
+y = np.array([2, 4, 6]);
+model = LinearRegression();
+model.fit(X, y);
+"#;
+        assert!(run(source)
+            .unwrap_err()
+            .contains("linearly dependent features"));
     }
 
     #[test]
