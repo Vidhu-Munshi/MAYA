@@ -35,7 +35,7 @@ Run the tests with `cargo test`.
 ## First syntax
 
 ```text
-let count = 0;
+count = 0;
 while (count < 3) {
     print(count);
     count = count + 1;
@@ -45,9 +45,11 @@ while (count < 3) {
 The initial version supports integers, floats, booleans, numeric lists,
 variables, arithmetic, comparisons, `print(...)`, `while (...) { ... }` blocks,
 and functions with typed parameters. Simple statements end with a semicolon;
-braces define blocks, so indentation is only for readability. `let` binds or
-rebinds a variable, and assignment updates an existing variable. Comments can
-start with `#` or `//`.
+braces define blocks, so indentation is only for readability. Plain assignment
+creates a variable the first time and updates it afterward; the older `let`
+declaration is still accepted. Comments can start with `#` or `//`.
+String literals, comma-separated `print` values, list indexing, and member
+calls are supported for the native regression API.
 
 Imports use `import math;` for the built-in math functions (`abs`, `min`, and
 `max`), or `import helpers;` to load `helpers.maya` from the same project
@@ -55,10 +57,12 @@ directory. Imported files may contain imports and function definitions only.
 Functions use `def add(int a, int b) { return a + b; }`; the return value's type
 is inferred.
 
-The native `ml` module provides one-feature least-squares linear regression:
-`ml.fit(x_values, y_values)` trains a model, and `ml.predict(model, x)` returns
-a prediction. Lists use square brackets and floats such as `1.5`. These are
-native MAYA modules, not a bridge for importing arbitrary Python packages.
+The native NumPy/scikit-learn compatibility subset supports the example in
+`examples/ml_linear_regression.maya`: `numpy.array`, imported as `np`, and
+`sklearn.linear_model.LinearRegression` with `fit`, `predict`, `coef_`,
+`intercept_`, and `score`. This is a native single-feature regression subset,
+not a full copy of either Python package or a bridge to Python. Lists use
+square brackets and floats such as `1.5`.
 
 `examples/modules.maya` imports `math` and the adjacent `helpers.maya` file.
 

@@ -1,5 +1,5 @@
 import math;
 import helpers;
 
-let result = helpers.add(math.abs(-4), 7);
+result = helpers.add(math.abs(-4), 7);
 print(result);

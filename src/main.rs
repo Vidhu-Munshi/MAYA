@@ -126,11 +126,14 @@ enum TokenKind {
     Float(f64),
     Null,
     Import,
+    From,
+    As,
     Def,
     Return,
     Let,
     While,
     Print,
+    String(String),
     True,
     False,
     Plus,
@@ -181,6 +184,45 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
             }
 
             let column = i + 1;
+            if ch == '"' {
+                i += 1;
+                let mut value = String::new();
+                while i < chars.len() && chars[i] != '"' {
+                    if chars[i] == '\\' {
+                        i += 1;
+                        let escaped = chars.get(i).ok_or_else(|| {
+                            format!("line {line_number}, column {column}: unterminated string")
+                        })?;
+                        value.push(match escaped {
+                            'n' => '\n',
+                            't' => '\t',
+                            '"' => '"',
+                            '\\' => '\\',
+                            other => {
+                                return Err(format!(
+                                    "line {line_number}, column {}: unsupported escape '\\{other}'",
+                                    i + 1
+                                ))
+                            }
+                        });
+                    } else {
+                        value.push(chars[i]);
+                    }
+                    i += 1;
+                }
+                if i == chars.len() {
+                    return Err(format!(
+                        "line {line_number}, column {column}: unterminated string"
+                    ));
+                }
+                i += 1;
+                tokens.push(Token {
+                    kind: TokenKind::String(value),
+                    line: line_number,
+                    column,
+                });
+                continue;
+            }
             let single = match ch {
                 '+' => Some(TokenKind::Plus),
                 '-' => Some(TokenKind::Minus),
@@ -287,6 +329,8 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                 }
                 let kind = match name.as_str() {
                     "import" => TokenKind::Import,
+                    "from" => TokenKind::From,
+                    "as" => TokenKind::As,
                     "def" => TokenKind::Def,
                     "return" => TokenKind::Return,
                     "let" => TokenKind::Let,
@@ -327,8 +371,12 @@ enum Expr {
     Integer(i64),
     Float(f64),
     Boolean(bool),
+    String(String),
     Variable(String),
     Call(String, Vec<Expr>),
+    CallMember(Box<Expr>, String, Vec<Expr>),
+    Member(Box<Expr>, String),
+    Index(Box<Expr>, Box<Expr>),
     List(Vec<Expr>),
     UnaryMinus(Box<Expr>),
     Binary(Box<Expr>, BinaryOp, Box<Expr>),
@@ -352,7 +400,8 @@ enum BinaryOp {
 enum Stmt {
     Let(String, Expr),
     Assign(String, Expr),
-    Print(Expr),
+    Print(Vec<Expr>),
+    Expression(Expr),
     While(Expr, Vec<Stmt>),
     Return(Expr),
 }
@@ -379,9 +428,16 @@ struct Function {
 
 #[derive(Debug)]
 struct Program {
-    imports: Vec<String>,
+    imports: Vec<ImportDecl>,
     functions: HashMap<String, Function>,
     statements: Vec<Stmt>,
+}
+
+#[derive(Clone, Debug)]
+struct ImportDecl {
+    module: String,
+    alias: Option<String>,
+    symbol: Option<String>,
 }
 
 struct Parser {
@@ -408,10 +464,10 @@ impl Parser {
         let mut code_started = false;
         while !matches!(&self.peek().kind, TokenKind::Eof) {
             match self.peek().kind.clone() {
-                TokenKind::Import if !code_started => {
+                TokenKind::Import | TokenKind::From if !code_started => {
                     program.imports.push(self.import_declaration()?)
                 }
-                TokenKind::Import => {
+                TokenKind::Import | TokenKind::From => {
                     return Err(self.error("imports must appear before declarations and code"))
                 }
                 TokenKind::Def => {
@@ -430,11 +486,32 @@ impl Parser {
         Ok(program)
     }
 
-    fn import_declaration(&mut self) -> Result<String, String> {
-        self.advance();
-        let module = self.identifier("expected a module name after 'import'")?;
-        self.consume(TokenKind::Semicolon, "expected ';' after import")?;
-        Ok(module)
+    fn import_declaration(&mut self) -> Result<ImportDecl, String> {
+        if self.matches(&TokenKind::From) {
+            let module = self.module_path("expected a module name after 'from'")?;
+            self.consume(TokenKind::Import, "expected 'import' after module name")?;
+            let symbol = self.identifier("expected a name after 'import'")?;
+            self.consume(TokenKind::Semicolon, "expected ';' after import")?;
+            Ok(ImportDecl {
+                module,
+                alias: None,
+                symbol: Some(symbol),
+            })
+        } else {
+            self.consume(TokenKind::Import, "expected 'import'")?;
+            let module = self.module_path("expected a module name after 'import'")?;
+            let alias = if self.matches(&TokenKind::As) {
+                Some(self.identifier("expected an alias after 'as'")?)
+            } else {
+                None
+            };
+            self.consume(TokenKind::Semicolon, "expected ';' after import")?;
+            Ok(ImportDecl {
+                module,
+                alias,
+                symbol: None,
+            })
+        }
     }
 
     fn function_declaration(&mut self) -> Result<(String, Function), String> {
@@ -526,10 +603,9 @@ impl Parser {
             TokenKind::Print => {
                 self.advance();
                 self.consume(TokenKind::LeftParen, "expected '(' after 'print'")?;
-                let value = self.expression()?;
-                self.consume(TokenKind::RightParen, "expected ')' after print value")?;
+                let values = self.arguments()?;
                 self.consume(TokenKind::Semicolon, "expected ';' after print statement")?;
-                Ok(Stmt::Print(value))
+                Ok(Stmt::Print(values))
             }
             TokenKind::While => {
                 self.advance();
@@ -550,6 +626,11 @@ impl Parser {
                 self.consume(TokenKind::Semicolon, "expected ';' after assignment")?;
                 Ok(Stmt::Assign(name, value))
             }
+            TokenKind::Identifier(_) => {
+                let expression = self.expression()?;
+                self.consume(TokenKind::Semicolon, "expected ';' after expression")?;
+                Ok(Stmt::Expression(expression))
+            }
             TokenKind::ReservedKeyword(name) => Err(self.error(&format!(
                 "keyword '{name}' is recognized but not implemented yet"
             ))),
@@ -563,7 +644,7 @@ impl Parser {
             TokenKind::Return => Err(self.error("'return' can only be used inside a function")),
             TokenKind::Import => Err(self.error("'import' is only allowed at the top level")),
             TokenKind::Def => Err(self.error("functions can only be defined at the top level")),
-            _ => Err(self.error("expected 'let', 'print', 'while', or variable assignment")),
+            _ => Err(self.error("expected an assignment, function call, 'print', or 'while'")),
         }
     }
 
@@ -621,7 +702,28 @@ impl Parser {
         if self.matches(&TokenKind::Minus) {
             return Ok(Expr::UnaryMinus(Box::new(self.unary()?)));
         }
-        self.primary()
+        self.postfix()
+    }
+
+    fn postfix(&mut self) -> Result<Expr, String> {
+        let mut expr = self.primary()?;
+        loop {
+            if self.matches(&TokenKind::Dot) {
+                let member = self.identifier("expected a member name after '.'")?;
+                if self.matches(&TokenKind::LeftParen) {
+                    expr = Expr::CallMember(Box::new(expr), member, self.arguments()?);
+                } else {
+                    expr = Expr::Member(Box::new(expr), member);
+                }
+            } else if self.matches(&TokenKind::LeftBracket) {
+                let index = self.expression()?;
+                self.consume(TokenKind::RightBracket, "expected ']' after index")?;
+                expr = Expr::Index(Box::new(expr), Box::new(index));
+            } else {
+                break;
+            }
+        }
+        Ok(expr)
     }
 
     fn primary(&mut self) -> Result<Expr, String> {
@@ -631,20 +733,12 @@ impl Parser {
             TokenKind::Float(value) => Ok(Expr::Float(value)),
             TokenKind::True => Ok(Expr::Boolean(true)),
             TokenKind::False => Ok(Expr::Boolean(false)),
+            TokenKind::String(value) => Ok(Expr::String(value)),
             TokenKind::Null => Err(format!(
                 "line {}, column {}: null literal is recognized but not implemented yet",
                 token.line, token.column
             )),
-            TokenKind::Identifier(mut name) => {
-                if self.matches(&TokenKind::Dot) {
-                    name.push('.');
-                    name.push_str(&self.identifier("expected a function name after '.'")?);
-                    self.consume(
-                        TokenKind::LeftParen,
-                        "expected '(' after qualified function name",
-                    )?;
-                    return Ok(Expr::Call(name, self.arguments()?));
-                }
+            TokenKind::Identifier(name) => {
                 if self.matches(&TokenKind::LeftParen) {
                     return Ok(Expr::Call(name, self.arguments()?));
                 }
@@ -703,6 +797,15 @@ impl Parser {
             )),
             _ => Err(self.error(message)),
         }
+
+        fn module_path(&mut self, message: &str) -> Result<String, String> {
+            let mut path = self.identifier(message)?;
+            while self.matches(&TokenKind::Dot) {
+                path.push('.');
+                path.push_str(&self.identifier("expected a module name after '.'")?);
+            }
+            Ok(path)
+        }
     }
 
     fn consume(&mut self, expected: TokenKind, message: &str) -> Result<(), String> {
@@ -752,8 +855,10 @@ enum Value {
     Integer(i64),
     Float(f64),
     Boolean(bool),
+    String(String),
     List(Vec<Value>),
     LinearModel(LinearModel),
+    RegressionEstimator(Option<LinearModel>),
 }
 
 impl std::fmt::Display for Value {
@@ -762,6 +867,7 @@ impl std::fmt::Display for Value {
             Value::Integer(value) => write!(f, "{value}"),
             Value::Float(value) => write!(f, "{value}"),
             Value::Boolean(value) => write!(f, "{value}"),
+            Value::String(value) => write!(f, "{value}"),
             Value::List(values) => {
                 write!(f, "[")?;
                 for (index, value) in values.iter().enumerate() {
@@ -775,6 +881,10 @@ impl std::fmt::Display for Value {
             Value::LinearModel(model) => {
                 write!(f, "LinearModel(slope={}, intercept={})", model.slope, model.intercept)
             }
+            Value::RegressionEstimator(Some(model)) => {
+                write!(f, "LinearRegression(slope={}, intercept={})", model.slope, model.intercept)
+            }
+            Value::RegressionEstimator(None) => write!(f, "LinearRegression(untrained)"),
         }
     }
 }
@@ -785,6 +895,8 @@ const MAX_IMPORTED_MODULES: usize = 256;
 struct Runtime {
     functions: HashMap<String, Function>,
     modules: HashSet<String>,
+    aliases: HashMap<String, String>,
+    imported_symbols: HashMap<String, String>,
     module_stack: Vec<Option<String>>,
     output: String,
     steps_left: usize,
@@ -792,10 +904,17 @@ struct Runtime {
 }
 
 impl Runtime {
-    fn new(functions: HashMap<String, Function>, modules: HashSet<String>) -> Self {
+    fn new(
+        functions: HashMap<String, Function>,
+        modules: HashSet<String>,
+        aliases: HashMap<String, String>,
+        imported_symbols: HashMap<String, String>,
+    ) -> Self {
         Self {
             functions,
             modules,
+            aliases,
+            imported_symbols,
             module_stack: Vec::new(),
             output: String::new(),
             steps_left: MAX_STEPS,
@@ -822,16 +941,22 @@ impl Runtime {
                     variables.insert(name.clone(), value);
                 }
                 Stmt::Assign(name, expr) => {
-                    if !variables.contains_key(name) {
-                        return Err(format!("cannot assign to undefined variable '{name}'"));
-                    }
                     let value = self.evaluate(expr, variables)?;
                     variables.insert(name.clone(), value);
                 }
-                Stmt::Print(expr) => {
-                    let value = self.evaluate(expr, variables)?;
-                    writeln!(self.output, "{value}")
-                        .expect("writing to a String cannot fail");
+                Stmt::Print(expressions) => {
+                    for (index, expression) in expressions.iter().enumerate() {
+                        if index > 0 {
+                            self.output.push(' ');
+                        }
+                        let value = self.evaluate(expression, variables)?;
+                        write!(self.output, "{value}")
+                            .expect("writing to a String cannot fail");
+                    }
+                    self.output.push('\n');
+                }
+                Stmt::Expression(expr) => {
+                    self.evaluate(expr, variables)?;
                 }
                 Stmt::While(condition, body) => {
                     while truthy(self.evaluate(condition, variables)?)? {
@@ -857,11 +982,75 @@ impl Runtime {
             Expr::Integer(value) => Ok(Value::Integer(*value)),
             Expr::Float(value) => Ok(Value::Float(*value)),
             Expr::Boolean(value) => Ok(Value::Boolean(*value)),
+            Expr::String(value) => Ok(Value::String(value.clone())),
             Expr::Variable(name) => variables
                 .get(name)
                 .cloned()
                 .ok_or_else(|| format!("undefined variable '{name}'")),
             Expr::Call(name, arguments) => self.call(name, arguments, variables),
+            Expr::CallMember(receiver, member, arguments) => {
+                if let Expr::Variable(name) = receiver.as_ref() {
+                    if let Some(module) = self.aliases.get(name).cloned() {
+                        if !matches!(
+                            module.as_str(),
+                            "math" | "ml" | "numpy" | "sklearn.linear_model"
+                        ) {
+                            return self.call(
+                                &format!("{module}.{member}"),
+                                arguments,
+                                variables,
+                            );
+                        }
+                        let values = arguments
+                            .iter()
+                            .map(|argument| self.evaluate(argument, variables))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        return call_native_module(&module, member, &values);
+                    }
+                    if !variables.contains_key(name) {
+                        return Err(format!("undefined module or variable '{name}'"));
+                    }
+                }
+                let Expr::Variable(name) = receiver.as_ref() else {
+                    return Err("method calls require a variable receiver".to_string());
+                };
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| self.evaluate(argument, variables))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.call_estimator_method(name, member, arguments, variables)
+            }
+            Expr::Member(receiver, member) => {
+                let receiver = self.evaluate(receiver, variables)?;
+                match (receiver, member.as_str()) {
+                    (Value::RegressionEstimator(Some(model)), "coef_") => {
+                        Ok(Value::List(vec![Value::Float(model.slope)]))
+                    }
+                    (Value::RegressionEstimator(Some(model)), "intercept_") => {
+                        Ok(Value::Float(model.intercept))
+                    }
+                    (Value::RegressionEstimator(None), "coef_" | "intercept_") => {
+                        Err("LinearRegression must be fitted before reading model attributes".to_string())
+                    }
+                    (_, _) => Err(format!("unknown model attribute '{member}'")),
+                }
+            }
+            Expr::Index(value, index) => {
+                let value = self.evaluate(value, variables)?;
+                let index = self.evaluate(index, variables)?;
+                let Value::List(values) = value else {
+                    return Err("indexing requires an array or list".to_string());
+                };
+                let Value::Integer(index) = index else {
+                    return Err("list index must be an integer".to_string());
+                };
+                let index = usize::try_from(index)
+                    .map_err(|_| "list index must not be negative".to_string())?;
+                values
+                    .get(index)
+                    .cloned()
+                    .ok_or_else(|| format!("list index {index} is out of bounds"))
+            }
             Expr::List(expressions) => expressions
                 .iter()
                 .map(|expression| self.evaluate(expression, variables))
@@ -873,7 +1062,7 @@ impl Runtime {
                     .map(Value::Integer)
                     .ok_or_else(|| "integer overflow".to_string()),
                 Value::Float(value) => finite_float(-value),
-                Value::Boolean(_) => Err("unary '-' requires a number".to_string()),
+                _ => Err("unary '-' requires a number".to_string()),
             },
             Expr::Binary(left, op, right) => {
                 let left = self.evaluate(left, variables)?;
@@ -892,34 +1081,49 @@ impl Runtime {
         if self.call_depth >= MAX_CALL_DEPTH {
             return Err(format!("maximum function call depth ({MAX_CALL_DEPTH}) exceeded"));
         }
-        if let Some((module, _)) = name.split_once('.') {
-            if !self.modules.contains(module) {
-                return Err(format!("module '{module}' has not been imported"));
-            }
-        }
         let values = arguments
             .iter()
             .map(|argument| self.evaluate(argument, caller_variables))
             .collect::<Result<Vec<_>, _>>()?;
 
-        if let Some((module, function_name)) = name.split_once('.') {
-            if module == "math" {
-                return call_math(function_name, &values);
-            }
-            if module == "ml" {
-                return call_ml(function_name, &values);
-            }
+        if let Some(symbol) = self.imported_symbols.get(name) {
+            return match symbol.as_str() {
+                "sklearn.linear_model.LinearRegression" if values.is_empty() => {
+                    Ok(Value::RegressionEstimator(None))
+                }
+                "sklearn.linear_model.LinearRegression" => {
+                    Err("LinearRegression expects no arguments".to_string())
+                }
+                _ => Err(format!("unsupported imported symbol '{symbol}'")),
+            };
         }
 
-        let lookup = if !name.contains('.') {
+        let lookup_name = if let Some((prefix, member)) = name.split_once('.') {
+            let module = self
+                .aliases
+                .get(prefix)
+                .map(String::as_str)
+                .unwrap_or(prefix);
+            if !self.modules.contains(module) {
+                return Err(format!("module '{prefix}' has not been imported"));
+            }
+            if matches!(module, "math" | "ml" | "numpy" | "sklearn.linear_model") {
+                return call_native_module(module, member, &values);
+            }
+            format!("{module}.{member}")
+        } else {
+            name.to_string()
+        };
+
+        let lookup = if !lookup_name.contains('.') {
             self.module_stack
                 .last()
                 .and_then(|module| module.as_ref())
                 .map(|module| format!("{module}.{name}"))
                 .filter(|candidate| self.functions.contains_key(candidate))
-                .unwrap_or_else(|| name.to_string())
+                .unwrap_or(lookup_name)
         } else {
-            name.to_string()
+            lookup_name
         };
         let function = self
             .functions
@@ -956,6 +1160,82 @@ impl Runtime {
         self.module_stack.pop();
         self.call_depth -= 1;
         result?.ok_or_else(|| format!("function '{name}' finished without returning a value"))
+    }
+
+    fn call_estimator_method(
+        &mut self,
+        receiver_name: &str,
+        method: &str,
+        arguments: Vec<Value>,
+        variables: &mut HashMap<String, Value>,
+    ) -> Result<Value, String> {
+        let current = variables
+            .get(receiver_name)
+            .cloned()
+            .ok_or_else(|| format!("undefined variable '{receiver_name}'"))?;
+        let Value::RegressionEstimator(fitted_model) = current else {
+            return Err(format!("'{receiver_name}' does not support method '{method}'"));
+        };
+        match (method, arguments.as_slice()) {
+            ("fit", [x, y]) => {
+                let x_values = single_feature_matrix(x, "X")?;
+                let y_values = numeric_list(y, "y")?;
+                let Value::LinearModel(model) = linear_regression(&x_values, &y_values)? else {
+                    unreachable!("linear_regression returns a linear model")
+                };
+                let fitted = Value::RegressionEstimator(Some(model));
+                variables.insert(receiver_name.to_string(), fitted.clone());
+                Ok(fitted)
+            }
+            ("fit", _) => Err("LinearRegression.fit expects X and y arrays".to_string()),
+            ("predict", [x]) => {
+                let model = fitted_model
+                    .ok_or_else(|| "LinearRegression must be fitted before predict".to_string())?;
+                let x_values = single_feature_matrix(x, "X")?;
+                x_values
+                    .iter()
+                    .map(|x| finite_float(model.slope * x + model.intercept))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(Value::List)
+            }
+            ("predict", _) => Err("LinearRegression.predict expects one X array".to_string()),
+            ("score", [x, y]) => {
+                let model = fitted_model
+                    .ok_or_else(|| "LinearRegression must be fitted before score".to_string())?;
+                let x_values = single_feature_matrix(x, "X")?;
+                let y_values = numeric_list(y, "y")?;
+                if x_values.len() != y_values.len() || y_values.is_empty() {
+                    return Err("LinearRegression.score requires matching, non-empty X and y".to_string());
+                }
+                let mean_y = y_values.iter().sum::<f64>() / y_values.len() as f64;
+                let residual_sum = x_values
+                    .iter()
+                    .zip(&y_values)
+                    .map(|(x, y)| {
+                        let error = y - (model.slope * x + model.intercept);
+                        error * error
+                    })
+                    .sum::<f64>();
+                let total_sum = y_values
+                    .iter()
+                    .map(|y| {
+                        let delta = y - mean_y;
+                        delta * delta
+                    })
+                    .sum::<f64>();
+                if !residual_sum.is_finite() || !total_sum.is_finite() {
+                    return Err("LinearRegression.score encountered floating-point overflow".to_string());
+                }
+                let score = if total_sum == 0.0 {
+                    if residual_sum == 0.0 { 1.0 } else { 0.0 }
+                } else {
+                    1.0 - residual_sum / total_sum
+                };
+                finite_float(score)
+            }
+            ("score", _) => Err("LinearRegression.score expects X and y arrays".to_string()),
+            _ => Err(format!("unknown LinearRegression method '{method}'")),
+        }
     }
 }
 
@@ -1021,6 +1301,9 @@ fn evaluate_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, Str
         (Value::Boolean(a), Value::Boolean(b)) if matches!(op, Equal | NotEqual) => {
             Ok(Value::Boolean(if matches!(op, Equal) { a == b } else { a != b }))
         }
+        (Value::String(a), Value::String(b)) if matches!(op, Equal | NotEqual) => {
+            Ok(Value::Boolean(if matches!(op, Equal) { a == b } else { a != b }))
+        }
         (Value::List(a), Value::List(b)) if matches!(op, Equal | NotEqual) => {
             Ok(Value::Boolean(if matches!(op, Equal) { a == b } else { a != b }))
         }
@@ -1070,6 +1353,22 @@ fn numeric_list(value: &Value, argument_name: &str) -> Result<Vec<f64>, String> 
         .map(|value| {
             numeric_value(value)
                 .ok_or_else(|| format!("{argument_name} must contain only finite numbers"))
+        })
+        .collect()
+}
+
+fn single_feature_matrix(value: &Value, argument_name: &str) -> Result<Vec<f64>, String> {
+    let Value::List(rows) = value else {
+        return Err(format!("{argument_name} must be a two-dimensional array"));
+    };
+    rows.iter()
+        .map(|row| match row {
+            Value::List(features) if features.len() == 1 => numeric_value(&features[0])
+                .ok_or_else(|| format!("{argument_name} must contain finite numeric values")),
+            Value::List(_) => Err(format!(
+                "{argument_name} must contain exactly one feature per row"
+            )),
+            _ => Err(format!("{argument_name} must contain rows of numeric values")),
         })
         .collect()
 }
@@ -1128,6 +1427,29 @@ fn call_ml(name: &str, arguments: &[Value]) -> Result<Value, String> {
     }
 }
 
+fn call_native_module(module: &str, name: &str, arguments: &[Value]) -> Result<Value, String> {
+    match module {
+        "math" => call_math(name, arguments),
+        "ml" => call_ml(name, arguments),
+        "numpy" => match (name, arguments) {
+            ("array", [Value::List(values)]) => Ok(Value::List(values.clone())),
+            ("array", [_]) => Err("numpy.array expects a list or nested list".to_string()),
+            ("array", _) => Err("numpy.array expects one list argument".to_string()),
+            _ => Err(format!("unknown native function 'numpy.{name}'")),
+        },
+        "sklearn.linear_model" => match (name, arguments) {
+            ("LinearRegression", []) => Ok(Value::RegressionEstimator(None)),
+            ("LinearRegression", _) => {
+                Err("LinearRegression expects no arguments".to_string())
+            }
+            _ => Err(format!(
+                "unknown native function 'sklearn.linear_model.{name}'"
+            )),
+        },
+        _ => Err(format!("unknown native module '{module}'")),
+    }
+}
+
 fn checked(value: Option<i64>) -> Result<Value, String> {
     value
         .map(Value::Integer)
@@ -1162,18 +1484,42 @@ fn execute_program(program: Program, project_root: Option<&Path>) -> Result<Stri
     let mut modules = HashSet::new();
     let mut loaded_modules = HashSet::new();
     let mut loading_modules = HashSet::new();
-    for module in imports {
+    let mut aliases = HashMap::new();
+    let mut imported_symbols = HashMap::new();
+    for import in imports {
         load_module(
-            &module,
+            &import.module,
             project_root,
             &mut functions,
             &mut modules,
             &mut loaded_modules,
             &mut loading_modules,
         )?;
+        if let Some(symbol) = import.symbol {
+            if import.module != "sklearn.linear_model" || symbol != "LinearRegression" {
+                return Err(format!(
+                    "native import does not provide '{symbol}' from '{}'",
+                    import.module
+                ));
+            }
+            imported_symbols.insert(
+                symbol,
+                "sklearn.linear_model.LinearRegression".to_string(),
+            );
+        } else {
+            let alias = import.alias.unwrap_or_else(|| {
+                import
+                    .module
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(&import.module)
+                    .to_string()
+            });
+            aliases.insert(alias, import.module);
+        }
     }
 
-    let mut runtime = Runtime::new(functions, modules);
+    let mut runtime = Runtime::new(functions, modules, aliases, imported_symbols);
     let mut variables = HashMap::new();
     if runtime
         .execute_statements(&statements, &mut variables)?
@@ -1192,7 +1538,7 @@ fn load_module(
     loaded_modules: &mut HashSet<String>,
     loading_modules: &mut HashSet<String>,
 ) -> Result<(), String> {
-    if module == "math" || module == "ml" {
+    if matches!(module, "math" | "ml" | "numpy" | "sklearn.linear_model") {
         modules.insert(module.to_string());
         return Ok(());
     }
@@ -1231,7 +1577,7 @@ fn load_module(
         }
         for dependency in imported.imports {
             load_module(
-                &dependency,
+                &dependency.module,
                 project_root,
                 functions,
                 modules,
@@ -1343,6 +1689,12 @@ mod tests {
     }
 
     #[test]
+    fn plain_assignment_creates_then_updates_variables() {
+        let source = "count = 0;\ncount = count + 1;\nprint(count);\n";
+        assert_eq!(run(source).unwrap(), "1\n");
+    }
+
+    #[test]
     fn imports_builtin_math_module() {
         let source = "import math;\nprint(math.max(math.abs(-3), 2));\n";
         assert_eq!(run(source).unwrap(), "3\n");
@@ -1357,6 +1709,27 @@ mod tests {
             .parse::<f64>()
             .unwrap();
         assert!((prediction - 9.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn runs_numpy_and_linear_regression_compatibility_example() {
+        let source = r#"
+import numpy as np;
+from sklearn.linear_model import LinearRegression;
+X = np.array([[1], [2], [3], [4], [5]]);
+y = np.array([2, 4, 6, 8, 10]);
+model = LinearRegression();
+model.fit(X, y);
+prediction = model.predict([[6]]);
+print("Slope:", model.coef_[0]);
+print("Intercept:", model.intercept_);
+print("Prediction:", prediction[0]);
+print("R2 Score:", model.score(X, y));
+"#;
+        assert_eq!(
+            run(source).unwrap(),
+            "Slope: 2\nIntercept: 0\nPrediction: 12\nR2 Score: 1\n"
+        );
     }
 
     #[test]
