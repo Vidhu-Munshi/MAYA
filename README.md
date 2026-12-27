@@ -18,6 +18,12 @@ Try the built-in and project-local imports with:
 cargo run -- examples/modules.maya
 ```
 
+Try the native single-feature linear regression module with:
+
+```text
+cargo run -- examples/ml_linear_regression.maya
+```
+
 Store a function result in a variable before printing it with:
 
 ```text
@@ -36,17 +42,23 @@ while (count < 3) {
 }
 ```
 
-The initial version supports integer and boolean values, variables, arithmetic,
-comparisons, `print(...)`, `while (...) { ... }` blocks, and functions with
-typed parameters. Simple statements end with a semicolon; braces define blocks,
-so indentation is only for readability. `let` binds or rebinds a variable, and
-assignment updates an existing variable. Comments can start with `#` or `//`.
+The initial version supports integers, floats, booleans, numeric lists,
+variables, arithmetic, comparisons, `print(...)`, `while (...) { ... }` blocks,
+and functions with typed parameters. Simple statements end with a semicolon;
+braces define blocks, so indentation is only for readability. `let` binds or
+rebinds a variable, and assignment updates an existing variable. Comments can
+start with `#` or `//`.
 
 Imports use `import math;` for the built-in math functions (`abs`, `min`, and
 `max`), or `import helpers;` to load `helpers.maya` from the same project
 directory. Imported files may contain imports and function definitions only.
 Functions use `def add(int a, int b) { return a + b; }`; the return value's type
 is inferred.
+
+The native `ml` module provides one-feature least-squares linear regression:
+`ml.fit(x_values, y_values)` trains a model, and `ml.predict(model, x)` returns
+a prediction. Lists use square brackets and floats such as `1.5`. These are
+native MAYA modules, not a bridge for importing arbitrary Python packages.
 
 `examples/modules.maya` imports `math` and the adjacent `helpers.maya` file.
 

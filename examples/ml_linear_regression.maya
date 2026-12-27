@@ -1,0 +1,4 @@
+import ml;
+
+let model = ml.fit([1.0, 2.0, 3.0], [3.0, 5.0, 7.0]);
+print(ml.predict(model, 4.0));
