@@ -1563,12 +1563,7 @@ fn call_native_module(module: &str, name: &str, arguments: &[Value]) -> Result<V
     match module {
         "math" => call_math(name, arguments),
         "ml" => call_ml(name, arguments),
-        "numpy" => match (name, arguments) {
-            ("array", [Value::List(values)]) => Ok(Value::List(values.clone())),
-            ("array", [_]) => Err("numpy.array expects a list or nested list".to_string()),
-            ("array", _) => Err("numpy.array expects one list argument".to_string()),
-            _ => Err(format!("unknown native function 'numpy.{name}'")),
-        },
+        "numpy" => call_numpy(name, arguments),
         "sklearn.linear_model" => match (name, arguments) {
             ("LinearRegression", []) => Ok(Value::RegressionEstimator(None)),
             ("LinearRegression", _) => {
@@ -1580,6 +1575,193 @@ fn call_native_module(module: &str, name: &str, arguments: &[Value]) -> Result<V
         },
         _ => Err(format!("unknown native module '{module}'")),
     }
+}
+
+fn call_numpy(name: &str, arguments: &[Value]) -> Result<Value, String> {
+    match (name, arguments) {
+        ("array", [Value::List(values)]) => {
+            let array = Value::List(values.clone());
+            array_shape(&array)?;
+            Ok(array)
+        }
+        ("array", [_]) => Err("numpy.array expects a list or nested list".to_string()),
+        ("array", _) => Err("numpy.array expects one list argument".to_string()),
+        ("shape", [array]) => array_shape(array)?
+            .into_iter()
+            .map(|dimension| {
+                i64::try_from(dimension)
+                    .map(Value::Integer)
+                    .map_err(|_| "numpy.shape dimension is too large".to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::List),
+        ("shape", _) => Err("numpy.shape expects one array".to_string()),
+        ("sum", [array]) => {
+            let mut values = Vec::new();
+            flatten_numeric(array, &mut values)?;
+            finite_float(values.iter().sum())
+        }
+        ("sum", _) => Err("numpy.sum expects one numeric array".to_string()),
+        ("mean" | "std", [array]) => {
+            let mut values = Vec::new();
+            flatten_numeric(array, &mut values)?;
+            if values.is_empty() {
+                return Err(format!("numpy.{name} requires a non-empty array"));
+            }
+            let mean = values.iter().sum::<f64>() / values.len() as f64;
+            if !mean.is_finite() {
+                return Err(format!("numpy.{name} encountered floating-point overflow"));
+            }
+            let result = if name == "mean" {
+                mean
+            } else {
+                (values
+                    .iter()
+                    .map(|value| {
+                        let delta = value - mean;
+                        delta * delta
+                    })
+                    .sum::<f64>()
+                    / values.len() as f64)
+                    .sqrt()
+            };
+            finite_float(result)
+        }
+        ("mean" | "std", _) => Err(format!("numpy.{name} expects one numeric array")),
+        ("min" | "max", [array]) => {
+            let mut values = Vec::new();
+            flatten_numeric(array, &mut values)?;
+            let result = values
+                .into_iter()
+                .reduce(|left, right| {
+                    if name == "min" {
+                        left.min(right)
+                    } else {
+                        left.max(right)
+                    }
+                })
+                .ok_or_else(|| format!("numpy.{name} requires a non-empty array"))?;
+            finite_float(result)
+        }
+        ("min" | "max", _) => Err(format!("numpy.{name} expects one numeric array")),
+        ("dot", [left, right]) => numpy_dot(left, right),
+        ("dot", _) => Err("numpy.dot expects two arrays".to_string()),
+        ("transpose", [array]) => numpy_transpose(array),
+        ("transpose", _) => Err("numpy.transpose expects one two-dimensional array".to_string()),
+        _ => Err(format!("unknown native function 'numpy.{name}'")),
+    }
+}
+
+fn array_shape(value: &Value) -> Result<Vec<usize>, String> {
+    let Value::List(values) = value else {
+        return Ok(Vec::new());
+    };
+    let Some(first) = values.first() else {
+        return Ok(vec![0]);
+    };
+    let child_shape = array_shape(first)?;
+    for value in values.iter().skip(1) {
+        if array_shape(value)? != child_shape {
+            return Err("numpy array must be rectangular; ragged arrays are unsupported".to_string());
+        }
+    }
+    let mut shape = Vec::with_capacity(child_shape.len() + 1);
+    shape.push(values.len());
+    shape.extend(child_shape);
+    Ok(shape)
+}
+
+fn flatten_numeric(value: &Value, output: &mut Vec<f64>) -> Result<(), String> {
+    match value {
+        Value::List(values) => {
+            for value in values {
+                flatten_numeric(value, output)?;
+            }
+            Ok(())
+        }
+        _ => {
+            let number = numeric_value(value)
+                .ok_or_else(|| "array must contain only finite numbers".to_string())?;
+            output.push(number);
+            Ok(())
+        }
+    }
+}
+
+fn numpy_dot(left: &Value, right: &Value) -> Result<Value, String> {
+    let left_shape = array_shape(left)?;
+    let right_shape = array_shape(right)?;
+    match (left_shape.as_slice(), right_shape.as_slice()) {
+        ([left_len], [right_len]) if left_len == right_len => {
+            let left = numeric_list(left, "left vector")?;
+            let right = numeric_list(right, "right vector")?;
+            finite_float(left.iter().zip(right).map(|(a, b)| a * b).sum())
+        }
+        ([_rows, columns], [vector_len]) if columns == vector_len => {
+            let matrix = numeric_matrix(left, "left matrix")?;
+            let vector = numeric_list(right, "right vector")?;
+            matrix
+                .iter()
+                .map(|row| finite_float(row.iter().zip(&vector).map(|(a, b)| a * b).sum()))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::List)
+        }
+        ([vector_len], [rows, columns]) if vector_len == rows => {
+            let vector = numeric_list(left, "left vector")?;
+            let matrix = numeric_matrix(right, "right matrix")?;
+            (0..*columns)
+                .map(|column| {
+                    finite_float(
+                        vector
+                            .iter()
+                            .zip(&matrix)
+                            .map(|(value, row)| value * row[column])
+                            .sum(),
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::List)
+        }
+        ([left_rows, left_columns], [right_rows, right_columns])
+            if left_columns == right_rows =>
+        {
+            let left = numeric_matrix(left, "left matrix")?;
+            let right = numeric_matrix(right, "right matrix")?;
+            (0..*left_rows)
+                .map(|row| {
+                    (0..*right_columns)
+                        .map(|column| {
+                            finite_float(
+                                (0..*left_columns)
+                                    .map(|inner| left[row][inner] * right[inner][column])
+                                    .sum(),
+                            )
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(Value::List)
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::List)
+        }
+        _ => Err("numpy.dot supports compatible one- and two-dimensional arrays".to_string()),
+    }
+}
+
+fn numpy_transpose(array: &Value) -> Result<Value, String> {
+    let shape = array_shape(array)?;
+    let [rows, columns] = shape.as_slice() else {
+        return Err("numpy.transpose currently expects a two-dimensional array".to_string());
+    };
+    let matrix = numeric_matrix(array, "array")?;
+    (0..*columns)
+        .map(|column| {
+            (0..*rows)
+                .map(|row| finite_float(matrix[row][column]))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::List)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::List)
 }
 
 fn checked(value: Option<i64>) -> Result<Value, String> {
@@ -1918,6 +2100,45 @@ model.fit(X, y);
         assert!(run(source)
             .unwrap_err()
             .contains("linearly dependent features"));
+    }
+
+    #[test]
+    fn numpy_array_statistics_and_matrix_operations_work() {
+        let source = r#"
+import numpy as np;
+values = np.array([1, 2, 3]);
+matrix = np.array([[1, 2], [3, 4]]);
+print(np.shape(values));
+print(np.sum(values));
+print(np.mean(values));
+print(np.min(values), np.max(values));
+print(np.dot(values, values));
+print(np.dot(matrix, [5, 6]));
+print(np.transpose(matrix));
+"#;
+        assert_eq!(
+            run(source).unwrap(),
+            "[3]\n6\n2\n1 3\n14\n[17, 39]\n[[1, 3], [2, 4]]\n"
+        );
+    }
+
+    #[test]
+    fn numpy_standard_deviation_is_population_standard_deviation() {
+        let source = "import numpy as np;\nprint(np.std([1, 2, 3]));\n";
+        let result = run(source)
+            .unwrap()
+            .trim()
+            .parse::<f64>()
+            .unwrap();
+        assert!((result - (2.0_f64 / 3.0).sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn numpy_array_rejects_ragged_dimensions() {
+        let source = "import numpy as np;\nvalues = np.array([[1], [2, 3]]);\n";
+        assert!(run(source)
+            .unwrap_err()
+            .contains("ragged arrays are unsupported"));
     }
 
     #[test]
