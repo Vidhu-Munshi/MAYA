@@ -22,6 +22,12 @@ Try the built-in and project-local imports with:
 cargo run -- examples/modules.maya
 ```
 
+Try the proposed Hindi/Sanskrit syntax example with:
+
+```text
+cargo run -- examples/hindi_syntax.maya
+```
+
 Try the native regression compatibility example with:
 
 ```text
@@ -322,9 +328,9 @@ low-level desktop APIs MAYA language interface का हिस्सा नह�
 
 ### प्रस्तावित संस्कृत और हिंदी नामकरण
 
-MAYA का हिंदी और संस्कृत नामकरण अभी केवल प्रस्तावित भाषा-डिज़ाइन है। इन
-शब्दों को अभी keywords, identifiers या मानक लाइब्रेरी functions के रूप में
-implement नहीं किया गया है।
+MAYA में मुख्य Hindi/Sanskrit keywords के पहले executable aliases implement किए गए
+हैं। इन्हें [हिंदी syntax example](examples/hindi_syntax.maya) में चलाया जा सकता है।
+बाकी vocab proposal है और अभी पूर्ण मानक लाइब्रेरी के रूप में implement नहीं हुआ है।
 
 भविष्य में vocabulary को तीन अलग-अलग स्तरों में रखना बेहतर होगा:
 
@@ -485,7 +491,7 @@ implement नहीं किया गया है।
     गणना = गणना + 1;
 }
 
-फलनम् योग(पूर्णांकः क, पूर्णांकः ख) {
+फलनम् योग(पूर्णांक क, पूर्णांक ख) {
     प्रत्यर्पय क + ख;
 }
 ```
