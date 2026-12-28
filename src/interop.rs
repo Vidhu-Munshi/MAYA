@@ -249,6 +249,7 @@ fn run_python(script: &str, args: &[&str]) -> Result<String, String> {
     ))
 }
 
+#[cfg(target_os = "windows")]
 fn ps_escape(s: &str) -> String {
     s.replace('\'', "''")
 }
