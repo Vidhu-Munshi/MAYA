@@ -431,6 +431,21 @@ struct KnnClassifierState {
     training: Option<KnnTrainingData>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct LogisticModel {
+    coefficients: Vec<f64>,
+    intercept: f64,
+    classes: Vec<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct GaussianNbModel {
+    classes: Vec<Value>,
+    means: Vec<Vec<f64>>,
+    variances: Vec<Vec<f64>>,
+    priors: Vec<f64>,
+}
+
 #[derive(Clone, Debug)]
 struct Function {
     parameters: Vec<(String, ValueType)>,
@@ -872,6 +887,8 @@ enum Value {
     LinearModel(LinearModel),
     RegressionEstimator(Option<LinearModel>),
     KnnClassifier(KnnClassifierState),
+    LogisticEstimator(Option<LogisticModel>),
+    GaussianNbEstimator(Option<GaussianNbModel>),
 }
 
 impl std::fmt::Display for Value {
@@ -917,6 +934,14 @@ impl std::fmt::Display for Value {
                     )
                 }
             }
+            Value::LogisticEstimator(Some(model)) => {
+                write!(f, "LogisticRegression(classes={})", model.classes.len())
+            }
+            Value::LogisticEstimator(None) => write!(f, "LogisticRegression(untrained)"),
+            Value::GaussianNbEstimator(Some(model)) => {
+                write!(f, "GaussianNB(classes={})", model.classes.len())
+            }
+            Value::GaussianNbEstimator(None) => write!(f, "GaussianNB(untrained)"),
         }
     }
 }
@@ -1025,7 +1050,12 @@ impl Runtime {
                     if let Some(module) = self.aliases.get(name).cloned() {
                         if !matches!(
                             module.as_str(),
-                            "math" | "ml" | "numpy" | "sklearn.linear_model" | "sklearn.neighbors"
+                            "math"
+                                | "ml"
+                                | "numpy"
+                                | "sklearn.linear_model"
+                                | "sklearn.neighbors"
+                                | "sklearn.naive_bayes"
                         ) {
                             return self.call(
                                 &format!("{module}.{member}"),
@@ -1069,6 +1099,28 @@ impl Runtime {
                     }
                     (Value::RegressionEstimator(None), "coef_" | "intercept_") => {
                         Err("LinearRegression must be fitted before reading model attributes".to_string())
+                    }
+                    (Value::LogisticEstimator(Some(model)), "coef_") => Ok(Value::List(
+                        model
+                            .coefficients
+                            .into_iter()
+                            .map(Value::Float)
+                            .collect(),
+                    )),
+                    (Value::LogisticEstimator(Some(model)), "intercept_") => {
+                        Ok(Value::Float(model.intercept))
+                    }
+                    (Value::LogisticEstimator(Some(model)), "classes_") => {
+                        Ok(Value::List(model.classes))
+                    }
+                    (Value::LogisticEstimator(None), "coef_" | "intercept_" | "classes_") => {
+                        Err("LogisticRegression must be fitted before reading model attributes".to_string())
+                    }
+                    (Value::GaussianNbEstimator(Some(model)), "classes_") => {
+                        Ok(Value::List(model.classes))
+                    }
+                    (Value::GaussianNbEstimator(None), "classes_") => {
+                        Err("GaussianNB must be fitted before reading classes_".to_string())
                     }
                     (_, _) => Err(format!("unknown model attribute '{member}'")),
                 }
@@ -1137,6 +1189,12 @@ impl Runtime {
                     "KNeighborsClassifier",
                     &values,
                 ),
+                "sklearn.linear_model.LogisticRegression" => {
+                    call_native_module("sklearn.linear_model", "LogisticRegression", &values)
+                }
+                "sklearn.naive_bayes.GaussianNB" => {
+                    call_native_module("sklearn.naive_bayes", "GaussianNB", &values)
+                }
                 _ => Err(format!("unsupported imported symbol '{symbol}'")),
             };
         }
@@ -1152,7 +1210,12 @@ impl Runtime {
             }
             if matches!(
                 module,
-                "math" | "ml" | "numpy" | "sklearn.linear_model" | "sklearn.neighbors"
+                "math"
+                    | "ml"
+                    | "numpy"
+                    | "sklearn.linear_model"
+                    | "sklearn.neighbors"
+                    | "sklearn.naive_bayes"
             ) {
                 return call_native_module(module, member, &values);
             }
@@ -1233,6 +1296,20 @@ impl Runtime {
                 arguments,
                 variables,
                 classifier,
+            ),
+            Value::LogisticEstimator(model) => self.call_logistic_method(
+                receiver_name,
+                method,
+                arguments,
+                variables,
+                model,
+            ),
+            Value::GaussianNbEstimator(model) => self.call_gaussian_nb_method(
+                receiver_name,
+                method,
+                arguments,
+                variables,
+                model,
             ),
             _ => Err(format!("'{receiver_name}' does not support method '{method}'")),
         }
@@ -1369,6 +1446,164 @@ impl Runtime {
             }
             ("score", _) => Err("KNeighborsClassifier.score expects X and y arrays".to_string()),
             _ => Err(format!("unknown KNeighborsClassifier method '{method}'")),
+        }
+    }
+
+    fn call_logistic_method(
+        &mut self,
+        receiver_name: &str,
+        method: &str,
+        arguments: Vec<Value>,
+        variables: &mut HashMap<String, Value>,
+        fitted_model: Option<LogisticModel>,
+    ) -> Result<Value, String> {
+        match (method, arguments.as_slice()) {
+            ("fit", [x, y]) => {
+                let features = numeric_matrix(x, "X")?;
+                let labels = class_labels(y)?;
+                let model = train_logistic_regression(&features, &labels)?;
+                let fitted = Value::LogisticEstimator(Some(model));
+                variables.insert(receiver_name.to_string(), fitted.clone());
+                Ok(fitted)
+            }
+            ("fit", _) => Err("LogisticRegression.fit expects X and y arrays".to_string()),
+            ("predict" | "predict_proba", [x]) => {
+                let model = fitted_model
+                    .as_ref()
+                    .ok_or_else(|| "LogisticRegression must be fitted before prediction".to_string())?;
+                let features = numeric_matrix(x, "X")?;
+                let probabilities = features
+                    .iter()
+                    .map(|row| logistic_probability(model, row))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if method == "predict_proba" {
+                    Ok(Value::List(
+                        probabilities
+                            .into_iter()
+                            .map(|positive| {
+                                Value::List(vec![
+                                    Value::Float(1.0 - positive),
+                                    Value::Float(positive),
+                                ])
+                            })
+                            .collect(),
+                    ))
+                } else {
+                    Ok(Value::List(
+                        probabilities
+                            .into_iter()
+                            .map(|positive| {
+                                model.classes[if positive >= 0.5 { 1 } else { 0 }].clone()
+                            })
+                            .collect(),
+                    ))
+                }
+            }
+            ("predict" | "predict_proba", _) => {
+                Err(format!("LogisticRegression.{method} expects one X array"))
+            }
+            ("score", [x, y]) => {
+                let model = fitted_model
+                    .as_ref()
+                    .ok_or_else(|| "LogisticRegression must be fitted before score".to_string())?;
+                let features = numeric_matrix(x, "X")?;
+                let labels = class_labels(y)?;
+                let probabilities = features
+                    .iter()
+                    .map(|row| logistic_probability(model, row))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let predictions = probabilities
+                    .iter()
+                    .map(|positive| {
+                        model.classes[if *positive >= 0.5 { 1 } else { 0 }].clone()
+                    })
+                    .collect::<Vec<_>>();
+                classification_accuracy(&predictions, &labels)
+            }
+            ("score", _) => Err("LogisticRegression.score expects X and y arrays".to_string()),
+            _ => Err(format!("unknown LogisticRegression method '{method}'")),
+        }
+    }
+
+    fn call_gaussian_nb_method(
+        &mut self,
+        receiver_name: &str,
+        method: &str,
+        arguments: Vec<Value>,
+        variables: &mut HashMap<String, Value>,
+        fitted_model: Option<GaussianNbModel>,
+    ) -> Result<Value, String> {
+        match (method, arguments.as_slice()) {
+            ("fit", [x, y]) => {
+                let features = numeric_matrix(x, "X")?;
+                let labels = class_labels(y)?;
+                let model = train_gaussian_nb(&features, &labels)?;
+                let fitted = Value::GaussianNbEstimator(Some(model));
+                variables.insert(receiver_name.to_string(), fitted.clone());
+                Ok(fitted)
+            }
+            ("fit", _) => Err("GaussianNB.fit expects X and y arrays".to_string()),
+            ("predict" | "predict_proba", [x]) => {
+                let model = fitted_model
+                    .as_ref()
+                    .ok_or_else(|| "GaussianNB must be fitted before prediction".to_string())?;
+                let features = numeric_matrix(x, "X")?;
+                let probabilities = features
+                    .iter()
+                    .map(|row| gaussian_nb_probabilities(model, row))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if method == "predict_proba" {
+                    Ok(Value::List(
+                        probabilities
+                            .into_iter()
+                            .map(|row| {
+                                Value::List(row.into_iter().map(Value::Float).collect())
+                            })
+                            .collect(),
+                    ))
+                } else {
+                    Ok(Value::List(
+                        probabilities
+                            .into_iter()
+                            .map(|row| {
+                                let best = row
+                                    .iter()
+                                    .enumerate()
+                                    .max_by(|(_, left), (_, right)| left.total_cmp(right))
+                                    .map(|(index, _)| index)
+                                    .expect("GaussianNB requires at least two classes");
+                                model.classes[best].clone()
+                            })
+                            .collect(),
+                    ))
+                }
+            }
+            ("predict" | "predict_proba", _) => {
+                Err(format!("GaussianNB.{method} expects one X array"))
+            }
+            ("score", [x, y]) => {
+                let model = fitted_model
+                    .as_ref()
+                    .ok_or_else(|| "GaussianNB must be fitted before score".to_string())?;
+                let features = numeric_matrix(x, "X")?;
+                let labels = class_labels(y)?;
+                let predictions = features
+                    .iter()
+                    .map(|row| {
+                        let probabilities = gaussian_nb_probabilities(model, row)?;
+                        let best = probabilities
+                            .iter()
+                            .enumerate()
+                            .max_by(|(_, left), (_, right)| left.total_cmp(right))
+                            .map(|(index, _)| index)
+                            .expect("GaussianNB requires at least two classes");
+                        Ok(model.classes[best].clone())
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                classification_accuracy(&predictions, &labels)
+            }
+            ("score", _) => Err("GaussianNB.score expects X and y arrays".to_string()),
+            _ => Err(format!("unknown GaussianNB method '{method}'")),
         }
     }
 }
@@ -1538,6 +1773,289 @@ fn class_labels(value: &Value) -> Result<Vec<Value>, String> {
         return Err("class labels must be numbers, booleans, or strings".to_string());
     }
     Ok(labels.clone())
+}
+
+fn unique_classes(labels: &[Value]) -> Vec<Value> {
+    let mut classes = Vec::new();
+    for label in labels {
+        if !classes.contains(label) {
+            classes.push(label.clone());
+        }
+    }
+    classes
+}
+
+fn classification_accuracy(predictions: &[Value], expected: &[Value]) -> Result<Value, String> {
+    if predictions.len() != expected.len() || expected.is_empty() {
+        return Err("classifier score requires matching, non-empty predictions and labels".to_string());
+    }
+    let correct = predictions
+        .iter()
+        .zip(expected)
+        .filter(|(prediction, expected)| prediction == expected)
+        .count();
+    finite_float(correct as f64 / expected.len() as f64)
+}
+
+fn train_logistic_regression(
+    features: &[Vec<f64>],
+    labels: &[Value],
+) -> Result<LogisticModel, String> {
+    if features.len() != labels.len() {
+        return Err("LogisticRegression.fit requires matching X and y lengths".to_string());
+    }
+    let classes = unique_classes(labels);
+    if classes.len() != 2 {
+        return Err("LogisticRegression currently supports exactly two classes".to_string());
+    }
+    let feature_count = features[0].len();
+    let sample_count = features.len();
+    let mut means = vec![0.0; feature_count];
+    for row in features {
+        for (index, value) in row.iter().enumerate() {
+            means[index] += value;
+        }
+    }
+    for mean in &mut means {
+        *mean /= sample_count as f64;
+    }
+    let mut scales = vec![1.0; feature_count];
+    for index in 0..feature_count {
+        let variance = features
+            .iter()
+            .map(|row| {
+                let delta = row[index] - means[index];
+                delta * delta
+            })
+            .sum::<f64>()
+            / sample_count as f64;
+        let scale = variance.sqrt();
+        if !variance.is_finite() {
+            return Err("LogisticRegression.fit encountered floating-point overflow".to_string());
+        }
+        if scale > f64::EPSILON {
+            scales[index] = scale;
+        }
+    }
+    let normalized = features
+        .iter()
+        .map(|row| {
+            row.iter()
+                .enumerate()
+                .map(|(index, value)| (value - means[index]) / scales[index])
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let targets = labels
+        .iter()
+        .map(|label| if label == &classes[1] { 1.0 } else { 0.0 })
+        .collect::<Vec<_>>();
+    let mut weights = vec![0.0; feature_count];
+    let mut intercept = 0.0;
+    let learning_rate = 0.1;
+    let regularization = 0.01;
+    for _ in 0..3_000 {
+        let mut weight_gradient = vec![0.0; feature_count];
+        let mut intercept_gradient = 0.0;
+        for (row, target) in normalized.iter().zip(&targets) {
+            let linear = weights
+                .iter()
+                .zip(row)
+                .map(|(weight, value)| weight * value)
+                .sum::<f64>()
+                + intercept;
+            if !linear.is_finite() {
+                return Err("LogisticRegression.fit encountered floating-point overflow".to_string());
+            }
+            let error = sigmoid(linear) - target;
+            for (gradient, value) in weight_gradient.iter_mut().zip(row) {
+                *gradient += error * value;
+            }
+            intercept_gradient += error;
+        }
+        let sample_count = sample_count as f64;
+        for (gradient, weight) in weight_gradient.iter_mut().zip(&weights) {
+            *gradient = *gradient / sample_count + regularization * weight;
+        }
+        intercept_gradient /= sample_count;
+        let max_gradient = weight_gradient
+            .iter()
+            .map(|gradient| gradient.abs())
+            .fold(intercept_gradient.abs(), f64::max);
+        if max_gradient < 1e-8 {
+            break;
+        }
+        for (weight, gradient) in weights.iter_mut().zip(weight_gradient) {
+            *weight -= learning_rate * gradient;
+        }
+        intercept -= learning_rate * intercept_gradient;
+    }
+
+    let coefficients = weights
+        .iter()
+        .zip(&scales)
+        .map(|(weight, scale)| weight / scale)
+        .collect::<Vec<_>>();
+    let intercept = intercept
+        - coefficients
+            .iter()
+            .zip(&means)
+            .map(|(coefficient, mean)| coefficient * mean)
+            .sum::<f64>();
+    if !intercept.is_finite() || coefficients.iter().any(|coefficient| !coefficient.is_finite()) {
+        return Err("LogisticRegression.fit encountered floating-point overflow".to_string());
+    }
+    Ok(LogisticModel {
+        coefficients,
+        intercept,
+        classes,
+    })
+}
+
+fn sigmoid(value: f64) -> f64 {
+    if value >= 0.0 {
+        1.0 / (1.0 + (-value).exp())
+    } else {
+        let exponential = value.exp();
+        exponential / (1.0 + exponential)
+    }
+}
+
+fn logistic_probability(model: &LogisticModel, row: &[f64]) -> Result<f64, String> {
+    if row.len() != model.coefficients.len() {
+        return Err(format!(
+            "prediction row has {} feature(s), but classifier expects {}",
+            row.len(),
+            model.coefficients.len()
+        ));
+    }
+    let linear = model
+        .coefficients
+        .iter()
+        .zip(row)
+        .map(|(coefficient, value)| coefficient * value)
+        .sum::<f64>()
+        + model.intercept;
+    if !linear.is_finite() {
+        return Err("LogisticRegression prediction overflow".to_string());
+    }
+    Ok(sigmoid(linear))
+}
+
+fn train_gaussian_nb(
+    features: &[Vec<f64>],
+    labels: &[Value],
+) -> Result<GaussianNbModel, String> {
+    if features.len() != labels.len() {
+        return Err("GaussianNB.fit requires matching X and y lengths".to_string());
+    }
+    let classes = unique_classes(labels);
+    if classes.len() < 2 {
+        return Err("GaussianNB.fit requires at least two classes".to_string());
+    }
+    let feature_count = features[0].len();
+    let mut counts = vec![0usize; classes.len()];
+    let mut means = vec![vec![0.0; feature_count]; classes.len()];
+    for (row, label) in features.iter().zip(labels) {
+        let class_index = classes
+            .iter()
+            .position(|class| class == label)
+            .expect("every label belongs to a class");
+        counts[class_index] += 1;
+        for (mean, value) in means[class_index].iter_mut().zip(row) {
+            *mean += value;
+        }
+    }
+    for class_index in 0..classes.len() {
+        for mean in &mut means[class_index] {
+            *mean /= counts[class_index] as f64;
+        }
+    }
+    let mut variances = vec![vec![0.0; feature_count]; classes.len()];
+    for (row, label) in features.iter().zip(labels) {
+        let class_index = classes
+            .iter()
+            .position(|class| class == label)
+            .expect("every label belongs to a class");
+        for (feature_index, value) in row.iter().enumerate() {
+            let delta = value - means[class_index][feature_index];
+            variances[class_index][feature_index] += delta * delta;
+        }
+    }
+    for class_index in 0..classes.len() {
+        for variance in &mut variances[class_index] {
+            *variance /= counts[class_index] as f64;
+        }
+    }
+    if means
+        .iter()
+        .flatten()
+        .chain(variances.iter().flatten())
+        .any(|value| !value.is_finite())
+    {
+        return Err("GaussianNB.fit encountered floating-point overflow".to_string());
+    }
+    let max_variance = variances
+        .iter()
+        .flatten()
+        .copied()
+        .fold(0.0_f64, f64::max);
+    if !max_variance.is_finite() {
+        return Err("GaussianNB.fit encountered floating-point overflow".to_string());
+    }
+    let epsilon = (max_variance * 1e-9).max(f64::MIN_POSITIVE);
+    for variance in variances.iter_mut().flatten() {
+        *variance += epsilon;
+    }
+    let priors = counts
+        .iter()
+        .map(|count| *count as f64 / features.len() as f64)
+        .collect();
+    Ok(GaussianNbModel {
+        classes,
+        means,
+        variances,
+        priors,
+    })
+}
+
+fn gaussian_nb_probabilities(model: &GaussianNbModel, row: &[f64]) -> Result<Vec<f64>, String> {
+    let feature_count = model.means[0].len();
+    if row.len() != feature_count {
+        return Err(format!(
+            "prediction row has {} feature(s), but classifier expects {feature_count}",
+            row.len()
+        ));
+    }
+    let mut scores = Vec::with_capacity(model.classes.len());
+    for class_index in 0..model.classes.len() {
+        let mut score = model.priors[class_index].ln();
+        for feature_index in 0..feature_count {
+            let variance = model.variances[class_index][feature_index];
+            let delta = row[feature_index] - model.means[class_index][feature_index];
+            score -= 0.5
+                * (std::f64::consts::TAU.ln()
+                    + variance.ln()
+                    + (delta * delta) / variance);
+        }
+        if !score.is_finite() {
+            return Err("GaussianNB prediction encountered floating-point overflow".to_string());
+        }
+        scores.push(score);
+    }
+    let max_score = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mut probabilities = scores
+        .iter()
+        .map(|score| (score - max_score).exp())
+        .collect::<Vec<_>>();
+    let total = probabilities.iter().sum::<f64>();
+    if !total.is_finite() || total == 0.0 {
+        return Err("GaussianNB could not normalize class probabilities".to_string());
+    }
+    for probability in &mut probabilities {
+        *probability /= total;
+    }
+    Ok(probabilities)
 }
 
 fn knn_predictions(
@@ -1770,6 +2288,10 @@ fn call_native_module(module: &str, name: &str, arguments: &[Value]) -> Result<V
             ("LinearRegression", _) => {
                 Err("LinearRegression expects no arguments".to_string())
             }
+            ("LogisticRegression", []) => Ok(Value::LogisticEstimator(None)),
+            ("LogisticRegression", _) => {
+                Err("LogisticRegression currently expects no arguments".to_string())
+            }
             _ => Err(format!(
                 "unknown native function 'sklearn.linear_model.{name}'"
             )),
@@ -1796,6 +2318,11 @@ fn call_native_module(module: &str, name: &str, arguments: &[Value]) -> Result<V
             _ => Err(format!(
                 "unknown native function 'sklearn.neighbors.{name}'"
             )),
+        },
+        "sklearn.naive_bayes" => match (name, arguments) {
+            ("GaussianNB", []) => Ok(Value::GaussianNbEstimator(None)),
+            ("GaussianNB", _) => Err("GaussianNB currently expects no arguments".to_string()),
+            _ => Err(format!("unknown native function 'sklearn.naive_bayes.{name}'")),
         },
         _ => Err(format!("unknown native module '{module}'")),
     }
@@ -2041,6 +2568,10 @@ fn execute_program(program: Program, project_root: Option<&Path>) -> Result<Stri
                 ("sklearn.neighbors", "KNeighborsClassifier") => {
                     "sklearn.neighbors.KNeighborsClassifier"
                 }
+                ("sklearn.linear_model", "LogisticRegression") => {
+                    "sklearn.linear_model.LogisticRegression"
+                }
+                ("sklearn.naive_bayes", "GaussianNB") => "sklearn.naive_bayes.GaussianNB",
                 _ => {
                     return Err(format!(
                         "native import does not provide '{symbol}' from '{}'",
@@ -2083,7 +2614,12 @@ fn load_module(
 ) -> Result<(), String> {
     if matches!(
         module,
-        "math" | "ml" | "numpy" | "sklearn.linear_model" | "sklearn.neighbors"
+        "math"
+            | "ml"
+            | "numpy"
+            | "sklearn.linear_model"
+            | "sklearn.neighbors"
+            | "sklearn.naive_bayes"
     ) {
         modules.insert(module.to_string());
         return Ok(());
@@ -2411,6 +2947,80 @@ model.predict([[0]]);
         assert!(run(source)
             .unwrap_err()
             .contains("must be fitted before predict"));
+    }
+
+    #[test]
+    fn logistic_regression_fits_predicts_and_scores_binary_labels() {
+        let source = r#"
+import numpy as np;
+from sklearn.linear_model import LogisticRegression;
+X = np.array([[-2], [-1], [1], [2]]);
+y = np.array(["no", "no", "yes", "yes"]);
+model = LogisticRegression();
+model.fit(X, y);
+prediction = model.predict([[-1.5], [1.5]]);
+probabilities = model.predict_proba([[0]]);
+print(prediction[0], prediction[1]);
+print(model.score(X, y));
+print(probabilities[0][0] + probabilities[0][1]);
+print(model.classes_[0], model.classes_[1]);
+"#;
+        assert_eq!(run(source).unwrap(), "no yes\n1\n1\nno yes\n");
+    }
+
+    #[test]
+    fn logistic_regression_rejects_non_binary_labels() {
+        let source = r#"
+from sklearn.linear_model import LogisticRegression;
+model = LogisticRegression();
+model.fit([[0], [1], [2]], ["a", "b", "c"]);
+"#;
+        assert!(run(source)
+            .unwrap_err()
+            .contains("currently supports exactly two classes"));
+    }
+
+    #[test]
+    fn gaussian_naive_bayes_fits_predicts_and_returns_probabilities() {
+        let source = r#"
+import numpy as np;
+from sklearn.naive_bayes import GaussianNB;
+X = np.array([[1], [1.2], [4], [4.2]]);
+y = np.array(["A", "A", "B", "B"]);
+model = GaussianNB();
+model.fit(X, y);
+prediction = model.predict([[1.1], [4.1]]);
+probabilities = model.predict_proba([[1.1]]);
+print(prediction[0], prediction[1]);
+print(model.score(X, y));
+print(probabilities[0][0] + probabilities[0][1]);
+print(model.classes_[0], model.classes_[1]);
+"#;
+        assert_eq!(run(source).unwrap(), "A B\n1\n1\nA B\n");
+    }
+
+    #[test]
+    fn gaussian_naive_bayes_requires_multiple_classes() {
+        let source = r#"
+from sklearn.naive_bayes import GaussianNB;
+model = GaussianNB();
+model.fit([[0], [1]], ["same", "same"]);
+"#;
+        assert!(run(source)
+            .unwrap_err()
+            .contains("requires at least two classes"));
+    }
+
+    #[test]
+    fn gaussian_naive_bayes_supports_more_than_two_classes() {
+        let source = r#"
+from sklearn.naive_bayes import GaussianNB;
+model = GaussianNB();
+model.fit([[0], [1], [10], [11], [20], [21]], ["a", "a", "b", "b", "c", "c"]);
+prediction = model.predict([[0.5], [10.5], [20.5]]);
+print(prediction[0], prediction[1], prediction[2]);
+"#;
+        assert_eq!(run(source).unwrap(), "a b c\n");
     }
 
     #[test]

@@ -73,8 +73,12 @@ The current least-squares solver requires enough training rows and independent
 features. The native NumPy subset also includes `shape`, `sum`, `mean`, `std`,
 `min`, `max`, `dot`, and 2D `transpose`; see `examples/numpy_basics.maya`.
 `sklearn.neighbors.KNeighborsClassifier` supports fit, predict, and accuracy
-score; see `examples/ml_knn_classifier.maya`. Lists use square brackets and
-floats such as `1.5`.
+score; see `examples/ml_knn_classifier.maya`. Binary `LogisticRegression`
+supports fit, predict, probabilities, and score; `GaussianNB` supports
+multiclass fit, predict, probabilities, and score. See
+`examples/ml_logistic_regression.maya` and `examples/ml_gaussian_nb.maya`.
+These implementations cover a focused API subset. Lists use square brackets
+and floats such as `1.5`.
 
 `examples/modules.maya` imports `math` and the adjacent `helpers.maya` file.
 
