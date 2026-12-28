@@ -46,16 +46,32 @@ while (count < 3) {
     print(count);
     count = count + 1;
 }
+
+for (i = 0; i < 5; i = i + 1) {
+    if (i == 3) {
+        break;
+    }
+    print(i);
+}
 ```
 
 The initial version supports integers, floats, booleans, numeric lists,
-variables, arithmetic, comparisons, `print(...)`, `while (...) { ... }` blocks,
-and functions with typed parameters. Simple statements end with a semicolon;
+variables, arithmetic, comparisons, `print(...)`, `if`/`else`, `while`,
+C-style `for (initializer; condition; update)`, `break`, `continue`, and
+functions with typed parameters. Simple statements end with a semicolon;
 braces define blocks, so indentation is only for readability. Plain assignment
-creates a variable the first time and updates it afterward; the older `let`
-declaration is still accepted. Comments can start with `#` or `//`.
+creates a variable in the current scope or updates the nearest existing one;
+the older `let` declaration is still accepted. Comments can start with `#`
+or `//`.
 String literals, comma-separated `print` values, list indexing, and member
 calls are supported for the native regression API.
+
+Blocks have lexical scopes: variables first created inside a branch or loop
+body disappear when that block ends, while assignments to existing outer
+variables update those variables. A `for` initializer is local to the loop.
+Functions can read and update existing globals but do not capture variables
+local to the code that called them. `break` and `continue` must be inside a
+loop. See `examples/control_flow.maya`.
 
 Imports use `import math;` for the built-in math functions (`abs`, `min`, and
 `max`), or `import helpers;` to load `helpers.maya` from the same project
@@ -96,7 +112,6 @@ This prototype is not a security guarantee and does not provide Rust's
 compile-time guarantees or native-code performance; those require separate
 design work.
 
-Hindi/Devanagari keywords, additional control flow (including `for` and
-`do-while`), a native compiler, and GUI APIs are not implemented yet. Future
-GUI APIs will expose Swing-style components only; low-level desktop APIs will
-not be part of the MAYA language interface.
+Hindi/Devanagari keywords, `do-while`, a native compiler, and GUI APIs are not
+implemented yet. Future GUI APIs will expose Swing-style components only;
+low-level desktop APIs will not be part of the MAYA language interface.

@@ -130,6 +130,11 @@ enum TokenKind {
     As,
     Def,
     Return,
+    If,
+    Else,
+    For,
+    Break,
+    Continue,
     Let,
     While,
     Print,
@@ -333,6 +338,11 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                     "as" => TokenKind::As,
                     "def" => TokenKind::Def,
                     "return" => TokenKind::Return,
+                    "if" => TokenKind::If,
+                    "else" => TokenKind::Else,
+                    "for" => TokenKind::For,
+                    "break" => TokenKind::Break,
+                    "continue" => TokenKind::Continue,
                     "let" => TokenKind::Let,
                     "while" => TokenKind::While,
                     "print" => TokenKind::Print,
@@ -402,7 +412,20 @@ enum Stmt {
     Assign(String, Expr),
     Print(Vec<Expr>),
     Expression(Expr),
+    If {
+        condition: Expr,
+        then_body: Vec<Stmt>,
+        else_body: Option<Vec<Stmt>>,
+    },
+    For {
+        initializer: (String, Expr),
+        condition: Expr,
+        update: (String, Expr),
+        body: Vec<Stmt>,
+    },
     While(Expr, Vec<Stmt>),
+    Break,
+    Continue,
     Return(Expr),
 }
 
@@ -471,6 +494,7 @@ struct Parser {
     tokens: Vec<Token>,
     current: usize,
     in_function: bool,
+    loop_depth: usize,
 }
 
 impl Parser {
@@ -479,6 +503,7 @@ impl Parser {
             tokens,
             current: 0,
             in_function: false,
+            loop_depth: 0,
         }
     }
 
@@ -640,11 +665,41 @@ impl Parser {
                 let condition = self.expression()?;
                 self.consume(TokenKind::RightParen, "expected ')' after while condition")?;
                 self.consume(TokenKind::LeftBrace, "expected '{' before while block")?;
-                let body = self.parse_statements(true)?;
+                self.loop_depth += 1;
+                let body = self.parse_statements(true);
+                self.loop_depth -= 1;
+                let body = body?;
                 if body.is_empty() {
                     return Err(self.error("while block cannot be empty"));
                 }
                 Ok(Stmt::While(condition, body))
+            }
+            TokenKind::If => self.if_statement(),
+            TokenKind::For => {
+                self.advance();
+                self.consume(TokenKind::LeftParen, "expected '(' after 'for'")?;
+                let initializer = self.assignment_clause("expected a for-loop initializer")?;
+                self.consume(
+                    TokenKind::Semicolon,
+                    "expected ';' after for-loop initializer",
+                )?;
+                let condition = self.expression()?;
+                self.consume(
+                    TokenKind::Semicolon,
+                    "expected ';' after for-loop condition",
+                )?;
+                let update = self.assignment_clause("expected a for-loop update")?;
+                self.consume(TokenKind::RightParen, "expected ')' after for-loop clauses")?;
+                self.consume(TokenKind::LeftBrace, "expected '{' before for-loop body")?;
+                self.loop_depth += 1;
+                let body = self.parse_statements(true);
+                self.loop_depth -= 1;
+                Ok(Stmt::For {
+                    initializer,
+                    condition,
+                    update,
+                    body: body?,
+                })
             }
             TokenKind::Identifier(name) if self.peek_next_is_equal() => {
                 self.advance();
@@ -669,10 +724,58 @@ impl Parser {
                 Ok(Stmt::Return(value))
             }
             TokenKind::Return => Err(self.error("'return' can only be used inside a function")),
+            TokenKind::Break => {
+                self.advance();
+                if self.loop_depth == 0 {
+                    return Err(self.error("'break' can only be used inside a loop"));
+                }
+                self.consume(TokenKind::Semicolon, "expected ';' after 'break'")?;
+                Ok(Stmt::Break)
+            }
+            TokenKind::Continue => {
+                self.advance();
+                if self.loop_depth == 0 {
+                    return Err(self.error("'continue' can only be used inside a loop"));
+                }
+                self.consume(TokenKind::Semicolon, "expected ';' after 'continue'")?;
+                Ok(Stmt::Continue)
+            }
             TokenKind::Import => Err(self.error("'import' is only allowed at the top level")),
             TokenKind::Def => Err(self.error("functions can only be defined at the top level")),
-            _ => Err(self.error("expected an assignment, function call, 'print', or 'while'")),
+            TokenKind::Else => Err(self.error("'else' must follow an 'if' block")),
+            _ => Err(self.error("expected an assignment, function call, 'if', 'for', or 'while'")),
         }
+    }
+
+    fn if_statement(&mut self) -> Result<Stmt, String> {
+        self.advance();
+        self.consume(TokenKind::LeftParen, "expected '(' after 'if'")?;
+        let condition = self.expression()?;
+        self.consume(TokenKind::RightParen, "expected ')' after if condition")?;
+        self.consume(TokenKind::LeftBrace, "expected '{' before if block")?;
+        let then_body = self.parse_statements(true)?;
+        let else_body = if self.matches(&TokenKind::Else) {
+            if matches!(&self.peek().kind, TokenKind::If) {
+                Some(vec![self.statement()?])
+            } else {
+                self.consume(TokenKind::LeftBrace, "expected '{' after 'else'")?;
+                Some(self.parse_statements(true)?)
+            }
+        } else {
+            None
+        };
+        Ok(Stmt::If {
+            condition,
+            then_body,
+            else_body,
+        })
+    }
+
+    fn assignment_clause(&mut self, message: &str) -> Result<(String, Expr), String> {
+        let name = self.identifier(message)?;
+        self.consume(TokenKind::Equal, "expected '=' in for-loop assignment")?;
+        let value = self.expression()?;
+        Ok((name, value))
     }
 
     fn expression(&mut self) -> Result<Expr, String> {
@@ -891,6 +994,73 @@ enum Value {
     GaussianNbEstimator(Option<GaussianNbModel>),
 }
 
+#[derive(Clone, Debug)]
+struct Variables {
+    scopes: Vec<HashMap<String, Value>>,
+}
+
+impl Variables {
+    fn new() -> Self {
+        Self {
+            scopes: vec![HashMap::new()],
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&Value> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name))
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    fn assign(&mut self, name: &str, value: Value) {
+        if let Some(scope) = self
+            .scopes
+            .iter_mut()
+            .rev()
+            .find(|scope| scope.contains_key(name))
+        {
+            scope.insert(name.to_string(), value);
+        } else if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name.to_string(), value);
+        }
+    }
+
+    fn declare(&mut self, name: &str, value: Value) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name.to_string(), value);
+        }
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    fn pop_scope(&mut self) {
+        if self.scopes.len() > 1 {
+            self.scopes.pop();
+        }
+    }
+
+    fn global_values(&self) -> HashMap<String, Value> {
+        self.scopes.first().cloned().unwrap_or_default()
+    }
+
+    fn replace_global_values(&mut self, values: HashMap<String, Value>) {
+        if let Some(global) = self.scopes.first_mut() {
+            *global = values;
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ControlFlow {
+    Return(Value),
+    Break,
+    Continue,
+}
+
 impl std::fmt::Display for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -982,8 +1152,8 @@ impl Runtime {
     fn execute_statements(
         &mut self,
         statements: &[Stmt],
-        variables: &mut HashMap<String, Value>,
-    ) -> Result<Option<Value>, String> {
+        variables: &mut Variables,
+    ) -> Result<Option<ControlFlow>, String> {
         for statement in statements {
             if self.steps_left == 0 {
                 return Err(format!(
@@ -995,11 +1165,11 @@ impl Runtime {
             match statement {
                 Stmt::Let(name, expr) => {
                     let value = self.evaluate(expr, variables)?;
-                    variables.insert(name.clone(), value);
+                    variables.declare(name, value);
                 }
                 Stmt::Assign(name, expr) => {
                     let value = self.evaluate(expr, variables)?;
-                    variables.insert(name.clone(), value);
+                    variables.assign(name, value);
                 }
                 Stmt::Print(expressions) => {
                     for (index, expression) in expressions.iter().enumerate() {
@@ -1007,34 +1177,92 @@ impl Runtime {
                             self.output.push(' ');
                         }
                         let value = self.evaluate(expression, variables)?;
-                        write!(self.output, "{value}")
-                            .expect("writing to a String cannot fail");
+                        write!(self.output, "{value}").expect("writing to a String cannot fail");
                     }
                     self.output.push('\n');
                 }
                 Stmt::Expression(expr) => {
                     self.evaluate(expr, variables)?;
                 }
-                Stmt::While(condition, body) => {
-                    while truthy(self.evaluate(condition, variables)?)? {
-                        if let Some(value) = self.execute_statements(body, variables)? {
-                            return Ok(Some(value));
+                Stmt::If {
+                    condition,
+                    then_body,
+                    else_body,
+                } => {
+                    let body = if truthy(self.evaluate(condition, variables)?)? {
+                        Some(then_body)
+                    } else {
+                        else_body.as_ref()
+                    };
+                    if let Some(body) = body {
+                        variables.push_scope();
+                        let result = self.execute_statements(body, variables);
+                        variables.pop_scope();
+                        if let Some(flow) = result? {
+                            return Ok(Some(flow));
                         }
                     }
                 }
+                Stmt::While(condition, body) => {
+                    while truthy(self.evaluate(condition, variables)?)? {
+                        variables.push_scope();
+                        let result = self.execute_statements(body, variables);
+                        variables.pop_scope();
+                        match result? {
+                            Some(ControlFlow::Break) => break,
+                            Some(ControlFlow::Continue) | None => {}
+                            Some(flow @ ControlFlow::Return(_)) => return Ok(Some(flow)),
+                        }
+                    }
+                }
+                Stmt::For {
+                    initializer,
+                    condition,
+                    update,
+                    body,
+                } => {
+                    variables.push_scope();
+                    let loop_result = (|| {
+                        let initial_value = self.evaluate(&initializer.1, variables)?;
+                        variables.declare(&initializer.0, initial_value);
+                        while truthy(self.evaluate(condition, variables)?)? {
+                            if self.steps_left == 0 {
+                                return Err(format!(
+                                    "execution stopped after reaching the {MAX_STEPS}-statement limit"
+                                ));
+                            }
+                            self.steps_left -= 1;
+                            variables.push_scope();
+                            let result = self.execute_statements(body, variables);
+                            variables.pop_scope();
+                            match result? {
+                                Some(ControlFlow::Break) => break,
+                                Some(ControlFlow::Return(value)) => {
+                                    return Ok(Some(ControlFlow::Return(value)))
+                                }
+                                Some(ControlFlow::Continue) | None => {}
+                            }
+                            let update_value = self.evaluate(&update.1, variables)?;
+                            variables.assign(&update.0, update_value);
+                        }
+                        Ok(None)
+                    })();
+                    variables.pop_scope();
+                    if let Some(flow) = loop_result? {
+                        return Ok(Some(flow));
+                    }
+                }
+                Stmt::Break => return Ok(Some(ControlFlow::Break)),
+                Stmt::Continue => return Ok(Some(ControlFlow::Continue)),
                 Stmt::Return(expr) => {
-                    return Ok(Some(self.evaluate(expr, variables)?));
+                    return Ok(Some(ControlFlow::Return(self.evaluate(expr, variables)?)));
                 }
             }
         }
         Ok(None)
     }
 
-    fn evaluate(
-        &mut self,
-        expr: &Expr,
-        variables: &mut HashMap<String, Value>,
-    ) -> Result<Value, String> {
+    fn evaluate(&mut self, expr: &Expr, variables: &mut Variables) -> Result<Value, String> {
         match expr {
             Expr::Integer(value) => Ok(Value::Integer(*value)),
             Expr::Float(value) => Ok(Value::Float(*value)),
@@ -1166,7 +1394,7 @@ impl Runtime {
         &mut self,
         name: &str,
         arguments: &[Expr],
-        caller_variables: &mut HashMap<String, Value>,
+        caller_variables: &mut Variables,
     ) -> Result<Value, String> {
         if self.call_depth >= MAX_CALL_DEPTH {
             return Err(format!("maximum function call depth ({MAX_CALL_DEPTH}) exceeded"));
@@ -1259,16 +1487,26 @@ impl Runtime {
                 ));
             }
         }
-        let mut local_variables = caller_variables.clone();
+        let mut local_variables = Variables::new();
+        local_variables.replace_global_values(caller_variables.global_values());
+        local_variables.push_scope();
         for ((name, _), value) in function.parameters.iter().zip(values) {
-            local_variables.insert(name.clone(), value);
+            local_variables.declare(name, value);
         }
         self.call_depth += 1;
         self.module_stack.push(function.module.clone());
         let result = self.execute_statements(&function.body, &mut local_variables);
+        caller_variables.replace_global_values(local_variables.global_values());
         self.module_stack.pop();
         self.call_depth -= 1;
-        result?.ok_or_else(|| format!("function '{name}' finished without returning a value"))
+        match result? {
+            Some(ControlFlow::Return(value)) => Ok(value),
+            Some(ControlFlow::Break) => Err("'break' cannot escape a function".to_string()),
+            Some(ControlFlow::Continue) => Err("'continue' cannot escape a function".to_string()),
+            None => Err(format!(
+                "function '{name}' finished without returning a value"
+            )),
+        }
     }
 
     fn call_estimator_method(
@@ -1276,7 +1514,7 @@ impl Runtime {
         receiver_name: &str,
         method: &str,
         arguments: Vec<Value>,
-        variables: &mut HashMap<String, Value>,
+        variables: &mut Variables,
     ) -> Result<Value, String> {
         let current = variables
             .get(receiver_name)
@@ -1320,7 +1558,7 @@ impl Runtime {
         receiver_name: &str,
         method: &str,
         arguments: Vec<Value>,
-        variables: &mut HashMap<String, Value>,
+        variables: &mut Variables,
         fitted_model: Option<LinearModel>,
     ) -> Result<Value, String> {
         match (method, arguments.as_slice()) {
@@ -1331,7 +1569,7 @@ impl Runtime {
                     unreachable!("linear_regression returns a linear model")
                 };
                 let fitted = Value::RegressionEstimator(Some(model));
-                variables.insert(receiver_name.to_string(), fitted.clone());
+                variables.assign(receiver_name, fitted.clone());
                 Ok(fitted)
             }
             ("fit", _) => Err("LinearRegression.fit expects X and y arrays".to_string()),
@@ -1390,7 +1628,7 @@ impl Runtime {
         receiver_name: &str,
         method: &str,
         arguments: Vec<Value>,
-        variables: &mut HashMap<String, Value>,
+        variables: &mut Variables,
         classifier: KnnClassifierState,
     ) -> Result<Value, String> {
         match (method, arguments.as_slice()) {
@@ -1411,7 +1649,7 @@ impl Runtime {
                     neighbors: classifier.neighbors,
                     training: Some(KnnTrainingData { features, labels }),
                 });
-                variables.insert(receiver_name.to_string(), fitted.clone());
+                variables.assign(receiver_name, fitted.clone());
                 Ok(fitted)
             }
             ("fit", _) => {
@@ -1454,7 +1692,7 @@ impl Runtime {
         receiver_name: &str,
         method: &str,
         arguments: Vec<Value>,
-        variables: &mut HashMap<String, Value>,
+        variables: &mut Variables,
         fitted_model: Option<LogisticModel>,
     ) -> Result<Value, String> {
         match (method, arguments.as_slice()) {
@@ -1463,7 +1701,7 @@ impl Runtime {
                 let labels = class_labels(y)?;
                 let model = train_logistic_regression(&features, &labels)?;
                 let fitted = Value::LogisticEstimator(Some(model));
-                variables.insert(receiver_name.to_string(), fitted.clone());
+                variables.assign(receiver_name, fitted.clone());
                 Ok(fitted)
             }
             ("fit", _) => Err("LogisticRegression.fit expects X and y arrays".to_string()),
@@ -1530,7 +1768,7 @@ impl Runtime {
         receiver_name: &str,
         method: &str,
         arguments: Vec<Value>,
-        variables: &mut HashMap<String, Value>,
+        variables: &mut Variables,
         fitted_model: Option<GaussianNbModel>,
     ) -> Result<Value, String> {
         match (method, arguments.as_slice()) {
@@ -1539,7 +1777,7 @@ impl Runtime {
                 let labels = class_labels(y)?;
                 let model = train_gaussian_nb(&features, &labels)?;
                 let fitted = Value::GaussianNbEstimator(Some(model));
-                variables.insert(receiver_name.to_string(), fitted.clone());
+                variables.assign(receiver_name, fitted.clone());
                 Ok(fitted)
             }
             ("fit", _) => Err("GaussianNB.fit expects X and y arrays".to_string()),
@@ -2594,12 +2832,16 @@ fn execute_program(program: Program, project_root: Option<&Path>) -> Result<Stri
     }
 
     let mut runtime = Runtime::new(functions, modules, aliases, imported_symbols);
-    let mut variables = HashMap::new();
-    if runtime
-        .execute_statements(&statements, &mut variables)?
-        .is_some()
-    {
-        return Err("return cannot be used outside a function".to_string());
+    let mut variables = Variables::new();
+    match runtime.execute_statements(&statements, &mut variables)? {
+        Some(ControlFlow::Return(_)) => {
+            return Err("return cannot be used outside a function".to_string())
+        }
+        Some(ControlFlow::Break) => return Err("'break' cannot be used outside a loop".to_string()),
+        Some(ControlFlow::Continue) => {
+            return Err("'continue' cannot be used outside a loop".to_string())
+        }
+        None => {}
     }
     Ok(runtime.output)
 }
@@ -2722,6 +2964,112 @@ mod tests {
     }
 
     #[test]
+    fn runs_if_else_and_else_if_with_lexical_block_scopes() {
+        let source = r#"
+            value = 0;
+            if (false) {
+                value = 1;
+            } else if (true) {
+                value = 2;
+                temporary = 9;
+            } else {
+                value = 3;
+            }
+            print(value);
+            if (false) {
+                print("wrong");
+            } else {
+                print("else");
+            }
+        "#;
+        assert_eq!(run(source).unwrap(), "2\nelse\n");
+        assert!(run("if (true) { hidden = 1; } print(hidden);")
+            .unwrap_err()
+            .contains("undefined variable 'hidden'"));
+    }
+
+    #[test]
+    fn runs_for_loops_with_break_and_continue() {
+        let source = "
+            total = 0;
+            for (i = 0; i < 8; i = i + 1) {
+                if (i == 2) { continue; }
+                if (i == 6) { break; }
+                total = total + i;
+            }
+            print(total);
+        ";
+        assert_eq!(run(source).unwrap(), "13\n");
+    }
+
+    #[test]
+    fn returns_through_nested_loop_control_flow() {
+        let source = "
+            def find_value() {
+                for (i = 0; i < 5; i = i + 1) {
+                    if (i == 2) {
+                        return i;
+                    }
+                }
+                return -1;
+            }
+            print(find_value());
+        ";
+        assert_eq!(run(source).unwrap(), "2\n");
+    }
+
+    #[test]
+    fn for_initializer_is_scoped_to_loop() {
+        let source = "
+            i = 77;
+            for (i = 0; i < 2; i = i + 1) { }
+            print(i);
+        ";
+        assert_eq!(run(source).unwrap(), "77\n");
+        assert!(run("for (i = 0; i < 1; i = i + 1) { } print(i);")
+            .unwrap_err()
+            .contains("undefined variable 'i'"));
+    }
+
+    #[test]
+    fn functions_read_and_update_globals_without_caller_locals() {
+        let source = "
+            total = 1;
+            def bump(int amount) {
+                total = total + amount;
+                let local_value = 10;
+                return total;
+            }
+            print(bump(2));
+            print(total);
+        ";
+        assert_eq!(run(source).unwrap(), "3\n3\n");
+        let caller_local = "
+            def read_value() { return caller_value; }
+            if (true) {
+                caller_value = 5;
+                print(read_value());
+            }
+        ";
+        assert!(run(caller_local)
+            .unwrap_err()
+            .contains("undefined variable 'caller_value'"));
+    }
+
+    #[test]
+    fn rejects_loop_control_outside_loops() {
+        assert!(run("break;")
+            .unwrap_err()
+            .contains("'break' can only be used inside a loop"));
+        assert!(run("continue;")
+            .unwrap_err()
+            .contains("'continue' can only be used inside a loop"));
+        assert!(run("def invalid() { break; }")
+            .unwrap_err()
+            .contains("'break' can only be used inside a loop"));
+    }
+
+    #[test]
     fn lexer_recognizes_c_and_java_keywords() {
         for word in RESERVED_KEYWORDS {
             assert!(is_reserved_keyword(word));
@@ -2729,6 +3077,11 @@ mod tests {
             let expected = match *word {
                 "import" => TokenKind::Import,
                 "return" => TokenKind::Return,
+                "if" => TokenKind::If,
+                "else" => TokenKind::Else,
+                "for" => TokenKind::For,
+                "break" => TokenKind::Break,
+                "continue" => TokenKind::Continue,
                 "while" => TokenKind::While,
                 "true" => TokenKind::True,
                 "false" => TokenKind::False,
