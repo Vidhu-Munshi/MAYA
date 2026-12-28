@@ -132,3 +132,363 @@ design work.
 Hindi/Devanagari keywords, `do-while`, a native compiler, and GUI APIs are not
 implemented yet. Future GUI APIs will expose Swing-style components only;
 low-level desktop APIs will not be part of the MAYA language interface.
+
+## हिंदी
+
+MAYA एक छोटा प्रयोगात्मक प्रोग्रामिंग भाषा प्रोजेक्ट है, जो Rust में लिखे गए
+dependency-free interpreter पर चलता है। इस पहले milestone में English के
+पढ़ने योग्य keywords के साथ C/Java-जैसा punctuation और block syntax दिया गया है।
+
+### चलाना
+
+Rust toolchain install करने के बाद किसी source file को इस तरह चलाएँ:
+
+```text
+cargo run -- examples/hello.maya
+```
+
+VS Code में workspace की Code Runner setting `.maya` फ़ाइलों को MAYA interpreter से
+जोड़ती है। प्रोजेक्ट folder खोलें और किसी `.maya` फ़ाइल पर **Run Code** चुनें।
+इसके लिए Code Runner extension और `PATH` में Cargo होना ज़रूरी है।
+
+Built-in और project-local imports आज़माने के लिए:
+
+```text
+cargo run -- examples/modules.maya
+```
+
+Native regression compatibility example चलाने के लिए:
+
+```text
+cargo run -- examples/ml_linear_regression.maya
+```
+
+एक से अधिक input features वाला model चलाने के लिए:
+
+```text
+cargo run -- examples/ml_multi_feature.maya
+```
+
+Function के result को print करने से पहले variable में store करने के लिए:
+
+```text
+cargo run -- examples/variables.maya
+```
+
+Tests चलाने के लिए:
+
+```text
+cargo test
+```
+
+### Source layout
+
+Rust implementation को जिम्मेदारियों के अनुसार अलग-अलग modules में रखा गया है:
+
+- `src/lexer.rs`: MAYA source को tokens में बदलता है और keywords पहचानता है।
+- `src/parser.rs`: syntax tree बनाता है और statements तथा expressions parse करता है।
+- `src/value.rs`: runtime values, models और scoped variables संभालता है।
+- `src/runtime.rs`: programs, functions और control flow चलाता है।
+- `src/native.rs`: built-in math, numerical और ML operations लागू करता है।
+- `src/lib.rs`: parsing, imports और execution जोड़ता है।
+- `src/main.rs`: command-line entry point है।
+- `src/tests.rs`: interpreter के behavior tests रखता है।
+
+### मूल syntax
+
+```text
+count = 0;
+while (count < 3) {
+    print(count);
+    count = count + 1;
+}
+
+for (i = 0; i < 5; i = i + 1) {
+    if (i == 3) {
+        break;
+    }
+    print(i);
+}
+```
+
+#### हिंदी और संस्कृत syntax का प्रस्ताव
+
+नीचे दिया गया उदाहरण प्रस्तावित हिंदी/संस्कृत keywords दिखाता है। यह अभी executable
+MAYA syntax नहीं है; `count`, `while`, `print`, `if`, `for`, `break` और `def`
+जैसे वर्तमान English keywords अभी चलने वाले syntax हैं।
+
+```text
+परिवर्त्य गणना = 0;
+यावत् (गणना < 3) {
+    दर्शय(गणना);
+    गणना = गणना + 1;
+}
+
+प्रत्येक (i = 0; i < 5; i = i + 1) {
+    यदि (i == 3) {
+        विरम;
+    }
+    दर्शय(i);
+}
+```
+
+प्रस्तावित function और import syntax:
+
+```text
+आयातय अंकगणित;
+
+फलनम् योग(पूर्णांकः क, पूर्णांकः ख) {
+    प्रत्यर्पय क + ख;
+}
+
+परिवर्त्य उत्तर = योग(10, 20);
+दर्शय(उत्तर);
+```
+
+प्रस्तावित Hindi/संस्कृत names का अर्थ नीचे दी गई सूची में दिया गया है।
+
+वर्तमान version integers, floats, booleans, numeric lists, variables,
+arithmetic, comparisons, `print(...)`, `if`/`else`, `while`, C-style
+`for (initializer; condition; update)`, `break`, `continue` और typed parameters वाले
+functions को support करता है। Simple statements के अंत में semicolon होता है।
+Braces block को दर्शाते हैं, इसलिए indentation केवल readability के लिए है।
+
+Plain assignment वर्तमान scope में variable बनाता है या nearest existing variable
+को update करता है। पुराने `let` declaration को compatibility के लिए अभी स्वीकार किया
+जाता है। Comments `#` या `//` से शुरू हो सकते हैं। String literals,
+comma-separated `print` values, list indexing और native regression API के लिए
+member calls उपलब्ध हैं।
+
+Blocks lexical scopes रखते हैं: branch या loop body के अंदर पहले से बना variable
+block समाप्त होने पर हट जाता है, जबकि existing outer variable को assignment से
+update किया जा सकता है। `for` initializer उसी loop तक सीमित रहता है।
+Functions globals को पढ़ और existing globals को update कर सकती हैं, लेकिन caller
+के local variables को capture नहीं करतीं। `break` और `continue` केवल loop के
+भीतर valid हैं। उदाहरण के लिए `examples/control_flow.maya` देखें।
+
+Built-in math functions (`abs`, `min`, `max`) के लिए `import math;` और project
+directory में मौजूद module के लिए `import helpers;` जैसे imports इस्तेमाल किए
+जा सकते हैं। Imported फ़ाइलों में imports और function definitions हो सकते हैं,
+लेकिन top-level executable statements नहीं।
+
+Functions का syntax `def add(int a, int b) { return a + b; }` है। Return value का
+type अपने-आप inferred होता है।
+
+### Native NumPy और machine-learning subset
+
+Native NumPy/scikit-learn compatibility subset में
+`examples/ml_linear_regression.maya` का example शामिल है:
+`numpy.array` को `np` के रूप में import किया जा सकता है, और
+`sklearn.linear_model.LinearRegression` में `fit`, `predict`, `coef_`,
+`intercept_` और `score` उपलब्ध हैं। Regression एक से अधिक numeric features स्वीकार
+करती है; `examples/ml_multi_feature.maya` देखें।
+
+यह implementation दोनों Python packages की full copy नहीं है और Python का bridge भी
+नहीं है। यह केवल focused native API subset है। Least-squares solver के लिए पर्याप्त
+training rows और independent features आवश्यक हैं।
+
+Native NumPy subset में `shape`, `sum`, `mean`, `std`, `min`, `max`, `dot` और
+2D `transpose` भी शामिल हैं। `examples/numpy_basics.maya` देखें।
+`sklearn.neighbors.KNeighborsClassifier` में fit, predict और accuracy score
+उपलब्ध हैं; `examples/ml_knn_classifier.maya` देखें।
+
+Binary `LogisticRegression` में fit, predict, probabilities और score उपलब्ध हैं।
+`GaussianNB` में multiclass fit, predict, probabilities और score उपलब्ध हैं।
+उदाहरण क्रमशः `examples/ml_logistic_regression.maya` और
+`examples/ml_gaussian_nb.maya` में हैं। ये implementations केवल focused API subset
+को cover करते हैं। Lists में square brackets और floats जैसे `1.5` इस्तेमाल होते हैं।
+
+`examples/modules.maya` adjacent `helpers.maya` फ़ाइल के साथ `math` import करता है।
+
+### Keywords और सीमाएँ
+
+Lexer C23 keywords और Java SE 25 reserved तथा contextual keywords को पहचानता है।
+Java के contextual words को MAYA में हर जगह reserved माना गया है। ये शब्द पहचाने
+जाते हैं, लेकिन उनमें से अधिकांश अभी executable features नहीं हैं। `null` को literal
+के रूप में पहचाना जाता है, लेकिन अभी implement नहीं है। Keyword inventory
+[C keyword list](https://en.cppreference.com/w/c/keyword) और
+[Java Language Specification, section 3.9](https://docs.oracle.com/javase/specs/jls/se25/html/jls-3.html#jls-3.9) का अनुसरण करती है।
+
+MAYA programs को general file, network, process या native-code access नहीं मिलता।
+Explicit imports केवल project-local `.maya` modules को load कर सकते हैं। Execution
+की सीमा 100,000 statements है और function calls की depth limit है।
+
+यह prototype Rust की compile-time guarantees या native-code performance नहीं देता।
+इन guarantees के लिए अलग design work आवश्यक है।
+
+Hindi/Devanagari keywords, `do-while`, native compiler और GUI APIs अभी implement
+नहीं हैं। भविष्य के GUI APIs में केवल Swing-style components expose किए जाएँगे;
+low-level desktop APIs MAYA language interface का हिस्सा नहीं होंगे।
+
+### प्रस्तावित संस्कृत और हिंदी नामकरण
+
+MAYA का हिंदी और संस्कृत नामकरण अभी केवल प्रस्तावित भाषा-डिज़ाइन है। इन
+शब्दों को अभी keywords, identifiers या मानक लाइब्रेरी functions के रूप में
+implement नहीं किया गया है।
+
+भविष्य में vocabulary को तीन अलग-अलग स्तरों में रखना बेहतर होगा:
+
+- **संस्कृत अवधारणाएँ:** भाषा के मूल concepts के नाम।
+- **संस्कृत आदेश:** भविष्य के executable keywords।
+- **संस्कृत मानक पुस्तकालय:** math, file, network और memory आदि के APIs।
+
+इस नामकरण में सभी प्रस्तावों को उपयुक्त हों तो अलग से व्याकरण-जाँच के बाद ही
+अंतिम माना जाएगा।
+
+#### मूल programming अवधारणाएँ
+
+| English | प्रस्तावित संस्कृत नाम | हिंदी अर्थ |
+|---|---|---|
+| Variable | परिवर्तनांश या परिवर्त्य | परिवर्तनशील मान |
+| Constant | स्थिरांश | स्थिर मान |
+| Data Type | दत्तप्रकारः | आँकड़े का प्रकार |
+| Integer | पूर्णांकः | पूर्ण संख्या |
+| Decimal | दशमलवः | दशमलव संख्या |
+| String | अक्षरमाला | अक्षरों का समूह |
+| Boolean | सत्यमिथ्याभावः | सत्य या असत्य |
+| Array | पंक्तिः | क्रमबद्ध तत्वों का समूह |
+| List | सूची | तत्वों की क्रमित सूची |
+| Dictionary | कुंजीमानसंग्रहः | कुंजी और मान का संग्रह |
+| Null | शून्यम् / मानाभावः | कोई मान नहीं / रिक्त मान |
+| Value | मानः | मान |
+| Character | वर्णः | वर्ण |
+| Collection | संग्रहः | संग्रह |
+| Element | तत्वम् | तत्व |
+| Key | कुंजी | कुंजी |
+| Index | अनुक्रमांकः | अनुक्रमांक |
+| Memory | स्मृतिः | स्मृति |
+| Data | दत्तम् / आँकड़े | आँकड़े |
+
+#### गणनात्मक और नियंत्रण आदेश
+
+| English | प्रस्तावित संस्कृत नाम | हिंदी अर्थ |
+|---|---|---|
+| Declare | घोषितय | घोषित करना |
+| Assign | नियुक्तय / मानयोजय | मान निर्धारित करना |
+| Calculate | गणय | गणना करना |
+| Compare | तुलय | तुलना करना |
+| Add | योजय | जोड़ना |
+| Subtract | वियोजय / अपसारय | घटाना |
+| Multiply | गुणय | गुणा करना |
+| Divide | विभज | भाग देना |
+| If | यदि | यदि |
+| Else | अन्यथा | अन्यथा |
+| While | यावत् | जब तक |
+| For | प्रत्येकम् | प्रत्येक के लिए |
+| Break | विरम | प्रक्रिया रोकना |
+| Continue | प्रवर्तय | आगे जारी रखना |
+| Return | प्रत्यर्पय / निवर्तय | लौटाना |
+| Repeat | पुनरावर्तय | दोहराना |
+| Condition | शर्ता / प्रतिबन्धः | शर्त |
+| Loop | आवर्तनम् | पुनरावृत्ति चक्र |
+| Statement | वाक्यम् | कथन |
+| Expression | व्यञ्जकम् / व्यंजकः | व्यंजक |
+
+#### Functions और object-oriented अवधारणाएँ
+
+| English | प्रस्तावित संस्कृत नाम | हिंदी अर्थ |
+|---|---|---|
+| Function | फलनम् | फलन / कार्य |
+| Parameter | प्राचलः | प्राचल |
+| Argument | तर्कः / प्रदत्तमानम् | तर्क / दिया गया मान |
+| Return Value | प्रत्यर्पितमानम् | लौटाया गया मान |
+| Class | वर्गः | वर्ग |
+| Object | वस्तु | वस्तु |
+| Constructor | निर्मातृविधिः | निर्माणकर्ता |
+| Method | विधिः | विधि |
+| Property | गुणः | गुण / विशेषता |
+| Inheritance | उत्तराधिकारः | उत्तराधिकार |
+| Interface | अन्तरापृष्ठम् | अंतरापृष्ठ / संपर्क अनुबंध |
+| Implementation | कार्यान्वयनम् | कार्यान्वयन |
+| Public | सार्वजनिकम् | सार्वजनिक |
+| Private | निजी | निजी |
+| Static | स्थिरम् | स्थिर |
+| Instance | उदाहरणम् | उदाहरण / वस्तु-विशिष्ट इकाई |
+
+#### उन्नत programming और runtime
+
+| English | प्रस्तावित संस्कृत नाम | हिंदी अर्थ |
+|---|---|---|
+| Pointer | संकेतकः | संकेतक |
+| Reference | संदर्भः | संदर्भ |
+| Exception | अपवादः | अपवाद |
+| Error | त्रुटिः | त्रुटि |
+| Thread | निष्पादनसूत्रम् | निष्पादन सूत्र |
+| Process | प्रक्रिया | प्रक्रिया |
+| Concurrency | समवर्तीकार्याणि | समवर्ती निष्पादन |
+| Asynchronous | अतुल्यकालिकम् | अतुल्यकालिक |
+| Synchronous | तुल्यकालिकम् | तुल्यकालिक |
+| Module | खण्डः | खंड / मॉड्यूल |
+| Package | संकुलम् | संकुल |
+| Import | आयातय | आयात करना |
+| Export | निर्यातय | निर्यात करना |
+| Library | पुस्तकालयः | पुस्तकालय |
+| Compiler | संकलकः | संकलक |
+| Interpreter | निर्वाचकः / व्याख्यायकः | interpreter |
+| Runtime | निष्पादनकालः | निष्पादन समय |
+| Debugging | त्रुटिनिवारणम् | त्रुटि निवारण |
+| Generator | जनित्रम् | जनित्र |
+| Iterator | क्रमगामी | क्रमगामी |
+| Recursion | पुनरावर्तनम् | पुनरावर्तन |
+
+#### File handling और Operating System
+
+| English | प्रस्तावित संस्कृत नाम | हिंदी अर्थ |
+|---|---|---|
+| Input | आगतम् / निवेशः | निवेश / आगत |
+| Output | निर्गतम् / निर्गमः | निर्गत |
+| Read | पठय / पठनम् | पढ़ना |
+| Write | लिखय | लिखना |
+| Open | उद्घाटय | खोलना |
+| Close | पिधाय / संवृणु | बंद करना |
+| File | संचिका | संचिका |
+| Folder / Directory | पुटिका / निर्देशिका | फ़ोल्डर / निर्देशिका |
+| Path | मार्गः | मार्ग |
+| Save | रक्षय / सहेजय | सहेजना |
+| Load | आरोपय / भारय | load करना |
+| Operating System | संचालनतन्त्रम् | संचालन तंत्र |
+| Kernel | केंद्रतन्त्रम् | केंद्रीय तंत्र |
+| User | उपयोक्ता | उपयोगकर्ता |
+| Administrator | प्रबन्धकः | प्रशासक |
+| Terminal | आदेशपटलम् | आदेश पटल |
+| Command | आदेशः | आदेश |
+| Shell | आदेशावरणम् | आदेश आवरण |
+| Application | अनुप्रयोगः | अनुप्रयोग |
+
+#### Networking और security
+
+| English | प्रस्तावित संस्कृत नाम | हिंदी अर्थ |
+|---|---|---|
+| Network | संजालम् | संजाल |
+| Server | सेवाप्रदाता | सेवाप्रदाता |
+| Client | सेवाग्राही | सेवाग्राही |
+| Protocol | संचारनियमावली | संचार नियमावली |
+| Address | पता / सङ्केतः | पता |
+| Port | सम्पर्कद्वारम् | संपर्क द्वार |
+| Connection | संयोजनम् | संयोजन |
+| Request | अनुरोधः | अनुरोध |
+| Response | प्रतिउत्तरम् | प्रतिक्रिया |
+| Packet | आँकडखण्डः / दत्तखण्डः | आँकड़ा खंड |
+| Encryption | कूटलेखनम् | कूटलेखन |
+| Decryption | कूटवाचनम् | कूटवाचन |
+| Authentication | प्रमाणीकरणम् | प्रमाणीकरण |
+| Authorization | प्राधिकरणम् | प्राधिकरण |
+| Password | कूटशब्दः | कूटशब्द |
+| Firewall | सुरक्षाप्राचीरम् | सुरक्षा दीवार |
+
+प्रस्तावित संस्कृत keywords को कुछ उदाहरण आदेशों के रूप में ऐसे रखा जा सकता है:
+
+```text
+परिवर्त्य गणना = 0;
+यावत् (गणना < 3) {
+    दर्शय(गणना);
+    गणना = गणना + 1;
+}
+
+फलनम् योग(पूर्णांकः क, पूर्णांकः ख) {
+    प्रत्यर्पय क + ख;
+}
+```
+
+यह उदाहरण केवल naming proposal है। अभी MAYA में English keywords और `def`,
+`print`, `return`, `while` जैसी existing syntax ही executable हैं।
