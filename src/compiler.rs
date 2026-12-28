@@ -335,6 +335,7 @@ struct CallFrame<'a> {
 pub(crate) fn execute_into(
     chunk: &Chunk,
     max_steps: usize,
+    max_call_depth: usize,
     output: &mut String,
 ) -> Result<(), String> {
     let mut globals: HashMap<String, Value> = HashMap::new();
@@ -501,8 +502,10 @@ pub(crate) fn execute_into(
                     stack.push(result?);
                     return Ok(());
                 }
-                if depth >= 10_000 {
-                    return Err("VM exceeded maximum call depth (10000)".to_string());
+                if depth >= max_call_depth {
+                    return Err(format!(
+                        "maximum function call depth ({max_call_depth}) exceeded"
+                    ));
                 }
                 let func = chunk
                     .functions

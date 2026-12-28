@@ -867,13 +867,25 @@ fn supports_complete_hindi_logical_ops_init_and_boolean_output() {
 }
 
 #[test]
-fn vm_supports_deep_recursion_sum_to_5000() {
-    let source = "def sum_to(int n): int {\n    if (n <= 0) { return 0; }\n    return n + sum_to(n - 1);\n}\nprint(sum_to(5000));\n";
-    let config = crate::RuntimeConfig {
+fn vm_and_interpreter_agree_on_max_call_depth() {
+    let source = "def sum_to(int n): int {\n    if (n <= 0) { return 0; }\n    return n + sum_to(n - 1);\n}\nprint(sum_to(500));\n";
+    let config = crate::RuntimeConfig::default();
+    assert_eq!(
+        run(source).unwrap_err(),
+        "line 3: maximum function call depth (256) exceeded"
+    );
+    assert_eq!(
+        crate::run_vm(source, &config).unwrap_err(),
+        "line 3: maximum function call depth (256) exceeded"
+    );
+
+    let deep = "def sum_to(int n): int {\n    if (n <= 0) { return 0; }\n    return n + sum_to(n - 1);\n}\nprint(sum_to(5000));\n";
+    let deep_cfg = crate::RuntimeConfig {
         max_steps: 200_000,
+        max_call_depth: 5_001,
         ..crate::RuntimeConfig::default()
     };
-    assert_eq!(crate::run_vm(source, &config).unwrap(), "12502500\n");
+    assert_eq!(crate::run_vm(deep, &deep_cfg).unwrap(), "12502500\n");
 }
 
 #[test]

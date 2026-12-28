@@ -30,3 +30,22 @@ jobs:
 
       - name: Run unit tests
         run: cargo test --all-targets
+
+  wasm:
+    name: Build WASM Playground
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Build maya.wasm
+        run: cargo build --release --lib --target wasm32-unknown-unknown
+
+      - name: Upload maya.wasm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: maya-wasm
+          path: target/wasm32-unknown-unknown/release/maya.wasm

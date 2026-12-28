@@ -1,5 +1,0 @@
-import math;
-import helpers;
-
-result = helpers.add(math.abs(-4), 7);
-print(result);

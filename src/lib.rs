@@ -45,7 +45,7 @@ pub fn run_vm_with_output(source: &str, config: &RuntimeConfig) -> (String, Resu
         Err(err) => return (String::new(), Err(err)),
     };
     let mut output = String::new();
-    let res = compiler::execute_into(&chunk, config.max_steps, &mut output);
+    let res = compiler::execute_into(&chunk, config.max_steps, config.max_call_depth, &mut output);
     (output, res)
 }
 
@@ -311,9 +311,9 @@ fn execute_program_with_output(
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                // Use an 8 MB thread stack so deep recursion works in Windows debug builds.
+                // Use a 32 MB thread stack so max_call_depth=256 fits in Windows debug builds.
                 let handle = std::thread::Builder::new()
-                    .stack_size(8 * 1024 * 1024)
+                    .stack_size(32 * 1024 * 1024)
                     .spawn(move || {
                         let mut variables = Variables::new();
                         let result = if let Some(entry_point) = entry_point {
