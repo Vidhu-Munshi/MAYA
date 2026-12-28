@@ -249,6 +249,17 @@ impl Runtime {
                     })
                 }
                 Stmt::AssignIndex(target, index_exprs, value_expr) => (|| {
+                    if index_exprs.len() == 1 {
+                        if let Some(Value::Dict(mut map)) = variables.get(target).cloned() {
+                            let Value::String(key) = self.evaluate(&index_exprs[0], variables)? else {
+                                return Err("dictionary key must be a string".to_string());
+                            };
+                            let value = self.evaluate(value_expr, variables)?;
+                            map.insert(key, value);
+                            variables.assign(target, Value::Dict(map));
+                            return Ok(None);
+                        }
+                    }
                     let mut indices = Vec::with_capacity(index_exprs.len());
                     for index_expr in index_exprs {
                         let Value::Integer(idx) = self.evaluate(index_expr, variables)? else {
@@ -348,6 +359,78 @@ impl Runtime {
                     }
                     Ok(None)
                 })(),
+                Stmt::DoWhile(body, condition) => (|| {
+                    loop {
+                        self.consume_step()?;
+                        variables.push_scope();
+                        let result = self.execute_statements(body, variables);
+                        variables.pop_scope();
+                        match result? {
+                            Some(ControlFlow::Break) => break,
+                            Some(ControlFlow::Continue) | None => {}
+                            Some(flow @ ControlFlow::Return(_)) => return Ok(Some(flow)),
+                        }
+                        if !truthy(self.evaluate(condition, variables)?)? {
+                            break;
+                        }
+                    }
+                    Ok(None)
+                })(),
+                Stmt::ForIn {
+                    var_name,
+                    iterable,
+                    body,
+                } => (|| {
+                    let items = match self.evaluate(iterable, variables)? {
+                        Value::List(items) => items,
+                        Value::String(s) => s
+                            .chars()
+                            .map(|ch| Value::String(ch.to_string()))
+                            .collect(),
+                        Value::Dict(map) => {
+                            let mut keys: Vec<_> = map.into_keys().collect();
+                            keys.sort();
+                            keys.into_iter().map(Value::String).collect()
+                        }
+                        _ => return Err("for-in expects a list, string, or dict".to_string()),
+                    };
+                    for item in items {
+                        self.consume_step()?;
+                        variables.push_scope();
+                        variables.declare(var_name, item);
+                        let result = self.execute_statements(body, variables);
+                        variables.pop_scope();
+                        match result? {
+                            Some(ControlFlow::Break) => break,
+                            Some(ControlFlow::Continue) | None => {}
+                            Some(flow @ ControlFlow::Return(_)) => return Ok(Some(flow)),
+                        }
+                    }
+                    Ok(None)
+                })(),
+                Stmt::TryCatch {
+                    try_body,
+                    error_var,
+                    catch_body,
+                } => {
+                    variables.push_scope();
+                    let try_res = self.execute_statements(try_body, variables);
+                    variables.pop_scope();
+                    match try_res {
+                        Ok(flow) => Ok(flow),
+                        Err(err) => {
+                            variables.push_scope();
+                            variables.declare(error_var, Value::String(err));
+                            let catch_res = self.execute_statements(catch_body, variables);
+                            variables.pop_scope();
+                            catch_res
+                        }
+                    }
+                }
+                Stmt::Throw(expr) => match self.evaluate(expr, variables) {
+                    Ok(value) => Err(value.to_string()),
+                    Err(err) => Err(err),
+                },
                 Stmt::For {
                     initializer,
                     condition,
@@ -544,6 +627,15 @@ impl Runtime {
             Expr::Index(value, index) => {
                 let value = self.evaluate(value, variables)?;
                 let index = self.evaluate(index, variables)?;
+                if let Value::Dict(map) = value {
+                    let Value::String(key) = index else {
+                        return Err("dictionary key must be a string".to_string());
+                    };
+                    return map
+                        .get(&key)
+                        .cloned()
+                        .ok_or_else(|| format!("dictionary key '{key}' not found"));
+                }
                 let Value::List(values) = value else {
                     return Err("indexing requires an array or list".to_string());
                 };
@@ -556,6 +648,17 @@ impl Runtime {
                     .get(index)
                     .cloned()
                     .ok_or_else(|| format!("list index {index} is out of bounds"))
+            }
+            Expr::Dict(entries) => {
+                let mut map = HashMap::with_capacity(entries.len());
+                for (key_expr, val_expr) in entries {
+                    let Value::String(key) = self.evaluate(key_expr, variables)? else {
+                        return Err("dictionary key must be a string".to_string());
+                    };
+                    let val = self.evaluate(val_expr, variables)?;
+                    map.insert(key, val);
+                }
+                Ok(Value::Dict(map))
             }
             Expr::List(expressions) => expressions
                 .iter()

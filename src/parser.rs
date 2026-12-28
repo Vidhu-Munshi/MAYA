@@ -17,6 +17,7 @@ pub(crate) enum Expr {
     SuperCall(String, Vec<Expr>),
     Index(Box<Expr>, Box<Expr>),
     List(Vec<Expr>),
+    Dict(Vec<(Expr, Expr)>),
     UnaryMinus(Box<Expr>),
     UnaryNot(Box<Expr>),
     Binary(Box<Expr>, BinaryOp, Box<Expr>),
@@ -64,7 +65,19 @@ pub(crate) enum Stmt {
         update: (String, Expr),
         body: Vec<SpannedStmt>,
     },
+    ForIn {
+        var_name: String,
+        iterable: Expr,
+        body: Vec<SpannedStmt>,
+    },
     While(Expr, Vec<SpannedStmt>),
+    DoWhile(Vec<SpannedStmt>, Expr),
+    TryCatch {
+        try_body: Vec<SpannedStmt>,
+        error_var: String,
+        catch_body: Vec<SpannedStmt>,
+    },
+    Throw(Expr),
     Break,
     Continue,
     Return(Expr),
@@ -528,9 +541,65 @@ impl Parser {
                 Ok(Stmt::While(condition, body))
             }
             TokenKind::If => self.if_statement(),
+            TokenKind::Do => {
+                self.advance();
+                self.consume(TokenKind::LeftBrace, "expected '{' after 'do'")?;
+                self.loop_depth += 1;
+                let body = self.parse_statements(true);
+                self.loop_depth -= 1;
+                let body = body?;
+                self.consume(TokenKind::While, "expected 'while' after do block")?;
+                self.consume(TokenKind::LeftParen, "expected '(' after 'while'")?;
+                let condition = self.expression()?;
+                self.consume(TokenKind::RightParen, "expected ')' after while condition")?;
+                self.consume(TokenKind::Semicolon, "expected ';' after do-while statement")?;
+                Ok(Stmt::DoWhile(body, condition))
+            }
+            TokenKind::Try => {
+                self.advance();
+                self.consume(TokenKind::LeftBrace, "expected '{' after 'try'")?;
+                let try_body = self.parse_statements(true)?;
+                self.consume(TokenKind::Catch, "expected 'catch' after try block")?;
+                self.consume(TokenKind::LeftParen, "expected '(' after 'catch'")?;
+                let error_var = self.identifier("expected error variable name in catch")?;
+                self.consume(TokenKind::RightParen, "expected ')' after catch variable")?;
+                self.consume(TokenKind::LeftBrace, "expected '{' before catch block")?;
+                let catch_body = self.parse_statements(true)?;
+                Ok(Stmt::TryCatch {
+                    try_body,
+                    error_var,
+                    catch_body,
+                })
+            }
+            TokenKind::Throw => {
+                self.advance();
+                let value = self.expression()?;
+                self.consume(TokenKind::Semicolon, "expected ';' after throw value")?;
+                Ok(Stmt::Throw(value))
+            }
             TokenKind::For => {
                 self.advance();
                 self.consume(TokenKind::LeftParen, "expected '(' after 'for'")?;
+                if matches!(&self.peek().kind, TokenKind::Identifier(_))
+                    && self
+                        .tokens
+                        .get(self.current + 1)
+                        .is_some_and(|t| t.kind == TokenKind::In)
+                {
+                    let var_name = self.identifier("expected loop variable name")?;
+                    self.consume(TokenKind::In, "expected 'in'")?;
+                    let iterable = self.expression()?;
+                    self.consume(TokenKind::RightParen, "expected ')' after for-in clause")?;
+                    self.consume(TokenKind::LeftBrace, "expected '{' before for-in body")?;
+                    self.loop_depth += 1;
+                    let body = self.parse_statements(true);
+                    self.loop_depth -= 1;
+                    return Ok(Stmt::ForIn {
+                        var_name,
+                        iterable,
+                        body: body?,
+                    });
+                }
                 let initializer = self.assignment_clause("expected a for-loop initializer")?;
                 self.consume(
                     TokenKind::Semicolon,
@@ -880,6 +949,25 @@ impl Parser {
                         return Ok(Expr::List(values));
                     }
                     self.consume(TokenKind::Comma, "expected ',' between list values")?;
+                }
+            }
+            TokenKind::LeftBrace => {
+                self.enter_depth()?;
+                let mut entries = Vec::new();
+                if self.matches(&TokenKind::RightBrace) {
+                    self.depth -= 1;
+                    return Ok(Expr::Dict(entries));
+                }
+                loop {
+                    let key = self.expression()?;
+                    self.consume(TokenKind::Colon, "expected ':' after dictionary key")?;
+                    let val = self.expression()?;
+                    entries.push((key, val));
+                    if self.matches(&TokenKind::RightBrace) {
+                        self.depth -= 1;
+                        return Ok(Expr::Dict(entries));
+                    }
+                    self.consume(TokenKind::Comma, "expected ',' between dictionary entries")?;
                 }
             }
             _ => Err(format!(

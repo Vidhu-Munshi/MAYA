@@ -191,6 +191,10 @@ fn lexer_recognizes_c_and_java_keywords() {
             "if" => TokenKind::If,
             "else" => TokenKind::Else,
             "for" => TokenKind::For,
+            "do" => TokenKind::Do,
+            "try" => TokenKind::Try,
+            "catch" => TokenKind::Catch,
+            "throw" => TokenKind::Throw,
             "break" => TokenKind::Break,
             "continue" => TokenKind::Continue,
             "while" => TokenKind::While,
@@ -813,6 +817,69 @@ fn naam_can_be_used_as_variable() {
 fn run_file_handles_bare_filename_without_dot_slash() {
     let out = run_file(std::path::Path::new("test.maya"), "print(1);").unwrap();
     assert_eq!(out, "1\n");
+}
+
+#[test]
+fn supports_dict_literals_and_indexing() {
+    let source = r#"
+        d = {"naam": "Vidhu", "age": 20};
+        print(d["naam"], d["age"], len(d));
+        d["age"] = 21;
+        print(d["age"]);
+        empty = {};
+        print(empty, len(empty));
+    "#;
+    assert_eq!(run(source).unwrap(), "Vidhu 20 2\n21\n{} 0\n");
+}
+
+#[test]
+fn supports_for_in_loops_english_and_hindi() {
+    let source = r#"
+        total = 0;
+        for (x in [10, 20, 30]) {
+            total += x;
+        }
+        print(total);
+        प्रत्येक (अक्षर में "कखग") {
+            दर्शय(अक्षर);
+        }
+    "#;
+    assert_eq!(run(source).unwrap(), "60\nक\nख\nग\n");
+}
+
+#[test]
+fn supports_try_catch_and_throw() {
+    let source = r#"
+        try {
+            x = 1 / 0;
+        } catch (err) {
+            print("caught:", err);
+        }
+        प्रयास {
+            फेंक "समस्या";
+        } पकड़ (त्रुटि) {
+            दर्शय("पकड़ा:", त्रुटि);
+        }
+    "#;
+    assert_eq!(
+        run(source).unwrap(),
+        "caught: line 3: division by zero\nपकड़ा: line 8: समस्या\n"
+    );
+}
+
+#[test]
+fn supports_do_while_loops() {
+    let source = r#"
+        n = 0;
+        do {
+            print(n);
+            n += 1;
+        } while (n < 3);
+        do {
+            print("once");
+        } while (false);
+    "#;
+    assert_eq!(run(source).unwrap(), "0\n1\n2\nonce\n");
 }
 
 #[test]

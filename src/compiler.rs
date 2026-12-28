@@ -227,8 +227,12 @@ fn compile_stmt(
             compile_expr(expr, line, chunk)?;
             emit(chunk, OpCode::Return, line);
         }
-        Stmt::AssignMember(_, _, _) => {
-            return Err("bytecode compiler does not support member assignment yet".to_string())
+        Stmt::AssignMember(_, _, _)
+        | Stmt::DoWhile(_, _)
+        | Stmt::ForIn { .. }
+        | Stmt::TryCatch { .. }
+        | Stmt::Throw(_) => {
+            return Err("statement not yet supported by bytecode compiler (use interpreter)".to_string())
         }
     }
     Ok(())
