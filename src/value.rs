@@ -1,4 +1,20 @@
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Debug)]
+pub(crate) struct ObjectFields(pub(crate) Arc<Mutex<HashMap<String, Value>>>);
+
+impl ObjectFields {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(Mutex::new(HashMap::new())))
+    }
+}
+
+impl PartialEq for ObjectFields {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LinearModel {
@@ -49,7 +65,7 @@ pub(crate) enum Value {
     GaussianNbEstimator(Option<GaussianNbModel>),
     Object {
         class_name: String,
-        fields: HashMap<String, Value>,
+        fields: ObjectFields,
     },
 }
 

@@ -52,7 +52,7 @@ fn has_line_prefix(message: &str) -> bool {
 }
 use crate::value::{
     ControlFlow, GaussianNbModel, KnnClassifierState, KnnTrainingData, LinearModel, LogisticModel,
-    Value, Variables,
+    ObjectFields, Value, Variables,
 };
 
 pub(crate) fn value_matches_type(value: &Value, expected: ValueType) -> bool {
@@ -266,16 +266,43 @@ impl Runtime {
                     variables.assign(target, root);
                     Ok(None)
                 })(),
-                Stmt::AssignMember(target, field, expr) => (|| {
+                Stmt::AssignMember(target, field_path, expr) => (|| {
                     let value = self.evaluate(expr, variables)?;
-                    let Some(Value::Object { class_name, mut fields }) = variables.get(target).cloned() else {
-                        return Err(format!("'{target}' is not an object"));
+                    let Some(mut current) = variables.get(target).cloned() else {
+                        return Err(format!("undefined variable '{target}'"));
                     };
-                    if target != "this" && self.is_private_field(&class_name, field) {
-                        return Err(format!("field '{class_name}.{field}' is private"));
+                    let last_idx = field_path.len() - 1;
+                    for (pos, field) in field_path.iter().enumerate() {
+                        let Value::Object {
+                            ref class_name,
+                            ref fields,
+                        } = current
+                        else {
+                            return Err(format!("'{target}' is not an object"));
+                        };
+                        let is_self = pos == 0 && target == "this";
+                        if !is_self && self.is_private_field(class_name, field) {
+                            return Err(format!("field '{class_name}.{field}' is private"));
+                        }
+                        if pos == last_idx {
+                            fields
+                                .0
+                                .lock()
+                                .map_err(|_| "object lock poisoned".to_string())?
+                                .insert(field.clone(), value);
+                            return Ok(None);
+                        }
+                        let next = fields
+                            .0
+                            .lock()
+                            .map_err(|_| "object lock poisoned".to_string())?
+                            .get(field)
+                            .cloned()
+                            .ok_or_else(|| {
+                                format!("object '{class_name}' has no field '{field}'")
+                            })?;
+                        current = next;
                     }
-                    fields.insert(field.clone(), value);
-                    variables.assign(target, Value::Object { class_name, fields });
                     Ok(None)
                 })(),
                 Stmt::Print(expressions) => (|| {
@@ -393,15 +420,30 @@ impl Runtime {
                     if !variables.contains_key(name) {
                         return Err(format!("undefined module or variable '{name}'"));
                     }
+                    let arguments = arguments
+                        .iter()
+                        .map(|argument| self.evaluate(argument, variables))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    return self.call_estimator_method(name, member, arguments, variables);
                 }
-                let Expr::Variable(name) = receiver.as_ref() else {
-                    return Err("method calls require a variable receiver".to_string());
-                };
-                let arguments = arguments
+                let receiver_val = self.evaluate(receiver, variables)?;
+                let values = arguments
                     .iter()
                     .map(|argument| self.evaluate(argument, variables))
                     .collect::<Result<Vec<_>, _>>()?;
-                self.call_estimator_method(name, member, arguments, variables)
+                if let Value::Object { ref class_name, .. } = receiver_val {
+                    let class_name = class_name.clone();
+                    let method_fn = self
+                        .find_class_method(&class_name, member)
+                        .ok_or_else(|| format!("class '{class_name}' has no method '{member}'"))?;
+                    if method_fn.is_private {
+                        return Err(format!("method '{class_name}.{member}' is private"));
+                    }
+                    let (return_val, _) =
+                        self.invoke_method(&class_name, &method_fn, receiver_val, values, variables, false)?;
+                    return Ok(return_val);
+                }
+                Err("method calls require an object or estimator receiver".to_string())
             }
             Expr::Member(receiver, member) => {
                 let is_this = matches!(receiver.as_ref(), Expr::Variable(n) if n == "this");
@@ -411,6 +453,9 @@ impl Runtime {
                         return Err(format!("field '{class_name}.{member}' is private"));
                     }
                     return fields
+                        .0
+                        .lock()
+                        .map_err(|_| "object lock poisoned".to_string())?
                         .get(member)
                         .cloned()
                         .ok_or_else(|| format!("object '{class_name}' has no field '{member}'"));
@@ -485,7 +530,7 @@ impl Runtime {
                     .collect::<Result<Vec<_>, _>>()?;
                 let mut obj = Value::Object {
                     class_name: class_name.clone(),
-                    fields: HashMap::new(),
+                    fields: ObjectFields::new(),
                 };
                 if let Some(init) = self.find_class_method(class_name, "init") {
                     let (_, updated) =

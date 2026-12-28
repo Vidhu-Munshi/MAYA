@@ -207,6 +207,13 @@ pub(crate) fn evaluate_binary(left: Value, op: BinaryOp, right: Value) -> Result
                 a != b
             }))
         }
+        (Value::Object { .. }, Value::Object { .. }) if matches!(op, Equal | NotEqual) => {
+            Ok(Value::Boolean(if matches!(op, Equal) {
+                left == right
+            } else {
+                left != right
+            }))
+        }
         _ => {
             let (Some(a), Some(b)) = (numeric_value(&left), numeric_value(&right)) else {
                 return Err("operator cannot be used with these value types".to_string());

@@ -50,7 +50,7 @@ pub(crate) enum Stmt {
     Let(String, Expr),
     Assign(String, Expr),
     AssignIndex(String, Vec<Expr>, Expr),
-    AssignMember(String, String, Expr),
+    AssignMember(String, Vec<String>, Expr),
     Print(Vec<Expr>),
     Expression(Expr),
     If {
@@ -572,12 +572,14 @@ impl Parser {
                     TokenKind::Identifier(name) => name,
                     _ => unreachable!(),
                 };
-                self.consume(TokenKind::Dot, "expected '.'")?;
-                let field = self.identifier("expected a field name after '.'")?;
+                let mut fields = Vec::new();
+                while self.matches(&TokenKind::Dot) {
+                    fields.push(self.identifier("expected a field name after '.'")?);
+                }
                 self.consume(TokenKind::Equal, "expected '='")?;
                 let value = self.expression()?;
                 self.consume(TokenKind::Semicolon, "expected ';' after field assignment")?;
-                Ok(Stmt::AssignMember(target, field, value))
+                Ok(Stmt::AssignMember(target, fields, value))
             }
             TokenKind::Identifier(name) if self.peek_next_is_compound_assign() => {
                 self.advance();
@@ -991,16 +993,27 @@ impl Parser {
     }
 
     fn peek_is_member_assign(&self) -> bool {
-        self.tokens
-            .get(self.current + 1)
+        let mut i = self.current + 1;
+        let mut saw_dot = false;
+        while self
+            .tokens
+            .get(i)
             .is_some_and(|t| t.kind == TokenKind::Dot)
-            && self
+        {
+            if !self
                 .tokens
-                .get(self.current + 2)
+                .get(i + 1)
                 .is_some_and(|t| matches!(t.kind, TokenKind::Identifier(_)))
+            {
+                return false;
+            }
+            saw_dot = true;
+            i += 2;
+        }
+        saw_dot
             && self
                 .tokens
-                .get(self.current + 3)
+                .get(i)
                 .is_some_and(|t| t.kind == TokenKind::Equal)
     }
 

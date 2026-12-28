@@ -816,6 +816,26 @@ fn run_file_handles_bare_filename_without_dot_slash() {
 }
 
 #[test]
+fn supports_nested_member_assignment_chained_calls_and_shared_objects() {
+    let source = r#"
+        class Inner {
+            def init(v: int) { this.v = v; }
+            def get(): int { return this.v; }
+        }
+        class Outer {
+            def init(v: int) { this.p = new Inner(v); }
+            def read(): int { return this.p.get(); }
+        }
+        a = new Outer(1);
+        b = a;
+        b.p.v = 5;
+        print(a.p.v, b.read());
+        print(a == b);
+    "#;
+    assert_eq!(run(source).unwrap(), "5 5\ntrue\n");
+}
+
+#[test]
 fn supports_super_calls_and_private_fields() {
     let source = r#"
         class Base {
