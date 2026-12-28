@@ -9,7 +9,7 @@ C/Java-style punctuation and blocks.
 Install the Rust toolchain, then run a source file with:
 
 ```text
-cargo run -- examples/hello.maya
+cargo run -- examples/example_english/hello.maya
 ```
 
 In VS Code, the workspace Code Runner setting also maps `.maya` files to the
@@ -19,13 +19,13 @@ file. This requires the Code Runner extension and Cargo on `PATH`.
 Try the built-in and project-local imports with:
 
 ```text
-cargo run -- examples/modules.maya
+cargo run -- examples/example_english/modules.maya
 ```
 
 Try the proposed Hindi/Sanskrit syntax example with:
 
 ```text
-cargo run -- examples/hindi_syntax.maya
+cargo run -- examples/example_english/hindi_syntax.maya
 ```
 
 ### हिंदी उदाहरणों का folder
@@ -55,19 +55,19 @@ cargo run -- examples/explain_hindi/हेलो.maya
 Try the native regression compatibility example with:
 
 ```text
-cargo run -- examples/ml_linear_regression.maya
+cargo run -- examples/example_english/ml_linear_regression.maya
 ```
 
 Try a model with multiple input features with:
 
 ```text
-cargo run -- examples/ml_multi_feature.maya
+cargo run -- examples/example_english/ml_multi_feature.maya
 ```
 
 Store a function result in a variable before printing it with:
 
 ```text
-cargo run -- examples/variables.maya
+cargo run -- examples/example_english/variables.maya
 ```
 
 Run the tests with `cargo test`.
@@ -118,7 +118,7 @@ body disappear when that block ends, while assignments to existing outer
 variables update those variables. A `for` initializer is local to the loop.
 Functions can read and update existing globals but do not capture variables
 local to the code that called them. `break` and `continue` must be inside a
-loop. See `examples/control_flow.maya`.
+loop. See `examples/example_english/control_flow.maya`.
 
 Imports use `import math;` for the built-in math functions (`abs`, `min`, and
 `max`), or `import helpers;` to load `helpers.maya` from the same project
@@ -127,23 +127,23 @@ Functions use `def add(int a, int b) { return a + b; }`; the return value's type
 is inferred.
 
 The native NumPy/scikit-learn compatibility subset supports the example in
-`examples/ml_linear_regression.maya`: `numpy.array`, imported as `np`, and
+`examples/example_english/ml_linear_regression.maya`: `numpy.array`, imported as `np`, and
 `sklearn.linear_model.LinearRegression` with `fit`, `predict`, `coef_`,
 `intercept_`, and `score`. Regression accepts multiple numeric features; see
-`examples/ml_multi_feature.maya`. This is a native implementation of a focused
+`examples/example_english/ml_multi_feature.maya`. This is a native implementation of a focused
 API subset, not a full copy of either Python package or a bridge to Python.
 The current least-squares solver requires enough training rows and independent
 features. The native NumPy subset also includes `shape`, `sum`, `mean`, `std`,
-`min`, `max`, `dot`, and 2D `transpose`; see `examples/numpy_basics.maya`.
+`min`, `max`, `dot`, and 2D `transpose`; see `examples/example_english/numpy_basics.maya`.
 `sklearn.neighbors.KNeighborsClassifier` supports fit, predict, and accuracy
-score; see `examples/ml_knn_classifier.maya`. Binary `LogisticRegression`
+score; see `examples/example_english/ml_knn_classifier.maya`. Binary `LogisticRegression`
 supports fit, predict, probabilities, and score; `GaussianNB` supports
 multiclass fit, predict, probabilities, and score. See
-`examples/ml_logistic_regression.maya` and `examples/ml_gaussian_nb.maya`.
+`examples/example_english/ml_logistic_regression.maya` and `examples/example_english/ml_gaussian_nb.maya`.
 These implementations cover a focused API subset. Lists use square brackets
 and floats such as `1.5`.
 
-`examples/modules.maya` imports `math` and the adjacent `helpers.maya` file.
+`examples/example_english/modules.maya` imports `math` and the adjacent `helpers.maya` file.
 
 The lexer also recognizes C23 keywords and Java SE 25 reserved and contextual
 keywords. Java contextual words are reserved everywhere in MAYA. These words
@@ -184,19 +184,19 @@ VS Code में workspace की Code Runner setting `.maya` फ़ाइल�
 Built-in और project-local imports आज़माने के लिए:
 
 ```text
-cargo run -- examples/modules.maya
+cargo run -- examples/example_english/modules.maya
 ```
 
 Native regression compatibility example चलाने के लिए:
 
 ```text
-cargo run -- examples/ml_linear_regression.maya
+cargo run -- examples/example_english/ml_linear_regression.maya
 ```
 
 एक से अधिक input features वाला model चलाने के लिए:
 
 ```text
-cargo run -- examples/ml_multi_feature.maya
+cargo run -- examples/example_english/ml_multi_feature.maya
 ```
 
 Function के result को print करने से पहले variable में store करने के लिए:
@@ -294,7 +294,7 @@ block समाप्त होने पर हट जाता है, जब�
 update किया जा सकता है। `for` initializer उसी loop तक सीमित रहता है।
 Functions globals को पढ़ और existing globals को update कर सकती हैं, लेकिन caller
 के local variables को capture नहीं करतीं। `break` और `continue` केवल loop के
-भीतर valid हैं। उदाहरण के लिए `examples/control_flow.maya` देखें।
+भीतर valid हैं। उदाहरण के लिए `examples/example_english/control_flow.maya` देखें।
 
 Built-in math functions (`abs`, `min`, `max`) के लिए `import math;` और project
 directory में मौजूद module के लिए `import helpers;` जैसे imports इस्तेमाल किए
@@ -307,28 +307,28 @@ type अपने-आप inferred होता है।
 ### Native NumPy और machine-learning subset
 
 Native NumPy/scikit-learn compatibility subset में
-`examples/ml_linear_regression.maya` का example शामिल है:
+`examples/example_english/ml_linear_regression.maya` का example शामिल है:
 `numpy.array` को `np` के रूप में import किया जा सकता है, और
 `sklearn.linear_model.LinearRegression` में `fit`, `predict`, `coef_`,
 `intercept_` और `score` उपलब्ध हैं। Regression एक से अधिक numeric features स्वीकार
-करती है; `examples/ml_multi_feature.maya` देखें।
+करती है; `examples/example_english/ml_multi_feature.maya` देखें।
 
 यह implementation दोनों Python packages की full copy नहीं है और Python का bridge भी
 नहीं है। यह केवल focused native API subset है। Least-squares solver के लिए पर्याप्त
 training rows और independent features आवश्यक हैं।
 
 Native NumPy subset में `shape`, `sum`, `mean`, `std`, `min`, `max`, `dot` और
-2D `transpose` भी शामिल हैं। `examples/numpy_basics.maya` देखें।
+2D `transpose` भी शामिल हैं। `examples/example_english/numpy_basics.maya` देखें।
 `sklearn.neighbors.KNeighborsClassifier` में fit, predict और accuracy score
-उपलब्ध हैं; `examples/ml_knn_classifier.maya` देखें।
+उपलब्ध हैं; `examples/example_english/ml_knn_classifier.maya` देखें।
 
 Binary `LogisticRegression` में fit, predict, probabilities और score उपलब्ध हैं।
 `GaussianNB` में multiclass fit, predict, probabilities और score उपलब्ध हैं।
-उदाहरण क्रमशः `examples/ml_logistic_regression.maya` और
-`examples/ml_gaussian_nb.maya` में हैं। ये implementations केवल focused API subset
+उदाहरण क्रमशः `examples/example_english/ml_logistic_regression.maya` और
+`examples/example_english/ml_gaussian_nb.maya` में हैं। ये implementations केवल focused API subset
 को cover करते हैं। Lists में square brackets और floats जैसे `1.5` इस्तेमाल होते हैं।
 
-`examples/modules.maya` adjacent `helpers.maya` फ़ाइल के साथ `math` import करता है।
+`examples/example_english/modules.maya` adjacent `helpers.maya` फ़ाइल के साथ `math` import करता है।
 
 ### Keywords और सीमाएँ
 
@@ -385,7 +385,7 @@ void main() {
 ### प्रस्तावित संस्कृत और हिंदी नामकरण
 
 MAYA में मुख्य Hindi/Sanskrit keywords के पहले executable aliases implement किए गए
-हैं। इन्हें [हिंदी syntax example](examples/hindi_syntax.maya) में चलाया जा सकता है।
+हैं। इन्हें [हिंदी syntax example](examples/example_english/hindi_syntax.maya) में चलाया जा सकता है।
 बाकी vocab proposal है और अभी पूर्ण मानक लाइब्रेरी के रूप में implement नहीं हुआ है।
 
 भविष्य में vocabulary को तीन अलग-अलग स्तरों में रखना बेहतर होगा:

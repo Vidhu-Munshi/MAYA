@@ -1,0 +1,12 @@
+import numpy as np;
+from sklearn.neighbors import KNeighborsClassifier;
+
+X = np.array([[0], [1], [2], [3]]);
+y = np.array(["cold", "cold", "hot", "hot"]);
+
+model = KNeighborsClassifier(3);
+model.fit(X, y);
+prediction = model.predict([[0], [3]]);
+
+print("Predictions:", prediction[0], prediction[1]);
+print("Accuracy:", model.score([[0], [3]], ["cold", "hot"]));
