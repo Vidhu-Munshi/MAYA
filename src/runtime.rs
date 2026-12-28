@@ -657,7 +657,7 @@ impl Runtime {
                             let active_threads = Arc::clone(&self.active_threads);
                             let thread_depth = self.thread_depth + 1;
                             let allow_interop = self.allow_interop;
-                            scope.spawn(move || -> Result<(Value, String), String> {
+                            scope.spawn(move || -> (Result<Value, String>, String) {
                                 let mut worker = Runtime {
                                     functions,
                                     classes,
@@ -678,8 +678,8 @@ impl Runtime {
                                     call_depth: 0,
                                 };
                                 let mut vars = Variables::new();
-                                let value = worker.call(&fn_name, &[], &mut vars)?;
-                                Ok((value, worker.output))
+                                let value = worker.call(&fn_name, &[], &mut vars);
+                                (value, worker.output)
                             })
                         })
                         .collect();
@@ -688,16 +688,23 @@ impl Runtime {
                         .map(|handle| {
                             handle
                                 .join()
-                                .map_err(|_| "worker thread panicked".to_string())?
+                                .unwrap_or_else(|_| (Err("worker thread panicked".to_string()), String::new()))
                         })
-                        .collect::<Result<Vec<_>, String>>()
+                        .collect::<Vec<_>>()
                 });
                 self.active_threads.fetch_sub(spawn_count, Ordering::Relaxed);
-                let outputs = outputs?;
                 let mut results = Vec::with_capacity(outputs.len());
-                for (value, worker_out) in outputs {
+                let mut first_error = None;
+                for (result, worker_out) in outputs {
                     self.output.push_str(&worker_out);
-                    results.push(value);
+                    match result {
+                        Ok(value) => results.push(value),
+                        Err(err) if first_error.is_none() => first_error = Some(err),
+                        Err(_) => {}
+                    }
+                }
+                if let Some(err) = first_error {
+                    return Err(err);
                 }
                 Ok(Value::List(results))
             }

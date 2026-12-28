@@ -611,7 +611,10 @@ impl Parser {
         let then_body = self.parse_statements(true)?;
         let else_body = if self.matches(&TokenKind::Else) {
             if matches!(&self.peek().kind, TokenKind::If) {
-                Some(vec![self.statement()?])
+                self.enter_depth()?;
+                let nested = self.statement();
+                self.depth -= 1;
+                Some(vec![nested?])
             } else {
                 self.consume(TokenKind::LeftBrace, "expected '{' after 'else'")?;
                 Some(self.parse_statements(true)?)
@@ -642,18 +645,32 @@ impl Parser {
 
     fn logical_or(&mut self) -> Result<Expr, String> {
         let mut expr = self.logical_and()?;
-        while self.matches(&TokenKind::OrOr) {
-            expr = Expr::Binary(Box::new(expr), BinaryOp::Or, Box::new(self.logical_and()?));
-        }
-        Ok(expr)
+        let mut depth_added = 0;
+        let result = (|| -> Result<Expr, String> {
+            while self.matches(&TokenKind::OrOr) {
+                self.enter_depth()?;
+                depth_added += 1;
+                expr = Expr::Binary(Box::new(expr), BinaryOp::Or, Box::new(self.logical_and()?));
+            }
+            Ok(expr)
+        })();
+        self.depth -= depth_added;
+        result
     }
 
     fn logical_and(&mut self) -> Result<Expr, String> {
         let mut expr = self.comparison()?;
-        while self.matches(&TokenKind::AndAnd) {
-            expr = Expr::Binary(Box::new(expr), BinaryOp::And, Box::new(self.comparison()?));
-        }
-        Ok(expr)
+        let mut depth_added = 0;
+        let result = (|| -> Result<Expr, String> {
+            while self.matches(&TokenKind::AndAnd) {
+                self.enter_depth()?;
+                depth_added += 1;
+                expr = Expr::Binary(Box::new(expr), BinaryOp::And, Box::new(self.comparison()?));
+            }
+            Ok(expr)
+        })();
+        self.depth -= depth_added;
+        result
     }
 
     fn comparison(&mut self) -> Result<Expr, String> {
@@ -676,31 +693,45 @@ impl Parser {
 
     fn addition(&mut self) -> Result<Expr, String> {
         let mut expr = self.multiplication()?;
-        loop {
-            let op = match self.peek().kind.clone() {
-                TokenKind::Plus => BinaryOp::Add,
-                TokenKind::Minus => BinaryOp::Subtract,
-                _ => break,
-            };
-            self.advance();
-            expr = Expr::Binary(Box::new(expr), op, Box::new(self.multiplication()?));
-        }
-        Ok(expr)
+        let mut depth_added = 0;
+        let result = (|| -> Result<Expr, String> {
+            loop {
+                let op = match self.peek().kind.clone() {
+                    TokenKind::Plus => BinaryOp::Add,
+                    TokenKind::Minus => BinaryOp::Subtract,
+                    _ => break,
+                };
+                self.enter_depth()?;
+                depth_added += 1;
+                self.advance();
+                expr = Expr::Binary(Box::new(expr), op, Box::new(self.multiplication()?));
+            }
+            Ok(expr)
+        })();
+        self.depth -= depth_added;
+        result
     }
 
     fn multiplication(&mut self) -> Result<Expr, String> {
         let mut expr = self.unary()?;
-        loop {
-            let op = match self.peek().kind.clone() {
-                TokenKind::Star => BinaryOp::Multiply,
-                TokenKind::Slash => BinaryOp::Divide,
-                TokenKind::Percent => BinaryOp::Modulo,
-                _ => break,
-            };
-            self.advance();
-            expr = Expr::Binary(Box::new(expr), op, Box::new(self.unary()?));
-        }
-        Ok(expr)
+        let mut depth_added = 0;
+        let result = (|| -> Result<Expr, String> {
+            loop {
+                let op = match self.peek().kind.clone() {
+                    TokenKind::Star => BinaryOp::Multiply,
+                    TokenKind::Slash => BinaryOp::Divide,
+                    TokenKind::Percent => BinaryOp::Modulo,
+                    _ => break,
+                };
+                self.enter_depth()?;
+                depth_added += 1;
+                self.advance();
+                expr = Expr::Binary(Box::new(expr), op, Box::new(self.unary()?));
+            }
+            Ok(expr)
+        })();
+        self.depth -= depth_added;
+        result
     }
 
     fn unary(&mut self) -> Result<Expr, String> {
@@ -721,23 +752,32 @@ impl Parser {
 
     fn postfix(&mut self) -> Result<Expr, String> {
         let mut expr = self.primary()?;
-        loop {
-            if self.matches(&TokenKind::Dot) {
-                let member = self.identifier("expected a member name after '.'")?;
-                if self.matches(&TokenKind::LeftParen) {
-                    expr = Expr::CallMember(Box::new(expr), member, self.arguments()?);
+        let mut depth_added = 0;
+        let result = (|| -> Result<Expr, String> {
+            loop {
+                if self.matches(&TokenKind::Dot) {
+                    self.enter_depth()?;
+                    depth_added += 1;
+                    let member = self.identifier("expected a member name after '.'")?;
+                    if self.matches(&TokenKind::LeftParen) {
+                        expr = Expr::CallMember(Box::new(expr), member, self.arguments()?);
+                    } else {
+                        expr = Expr::Member(Box::new(expr), member);
+                    }
+                } else if self.matches(&TokenKind::LeftBracket) {
+                    self.enter_depth()?;
+                    depth_added += 1;
+                    let index = self.expression()?;
+                    self.consume(TokenKind::RightBracket, "expected ']' after index")?;
+                    expr = Expr::Index(Box::new(expr), Box::new(index));
                 } else {
-                    expr = Expr::Member(Box::new(expr), member);
+                    break;
                 }
-            } else if self.matches(&TokenKind::LeftBracket) {
-                let index = self.expression()?;
-                self.consume(TokenKind::RightBracket, "expected ']' after index")?;
-                expr = Expr::Index(Box::new(expr), Box::new(index));
-            } else {
-                break;
             }
-        }
-        Ok(expr)
+            Ok(expr)
+        })();
+        self.depth -= depth_added;
+        result
     }
 
     fn primary(&mut self) -> Result<Expr, String> {

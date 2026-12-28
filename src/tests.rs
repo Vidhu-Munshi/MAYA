@@ -426,6 +426,54 @@ fn supports_devanagari_digits_danda_bom_zwj_zwnj_and_nukta_normalization() {
 }
 
 #[test]
+fn rejects_long_else_if_operator_and_index_member_chains() {
+    let mut else_if = String::from("if (false) { print(0); }");
+    for i in 1..=200 {
+        else_if.push_str(&format!(" else if (false) {{ print({i}); }}"));
+    }
+    assert!(run(&else_if)
+        .unwrap_err()
+        .contains("maximum nesting depth"));
+
+    let op_chain = format!("x = {};", vec!["1"; 200].join("+"));
+    assert!(run(&op_chain)
+        .unwrap_err()
+        .contains("maximum nesting depth"));
+
+    let index_chain = format!("x = a{};", "[0]".repeat(200));
+    assert!(run(&index_chain)
+        .unwrap_err()
+        .contains("maximum nesting depth"));
+
+    let member_chain = format!("x = a{};", ".b".repeat(200));
+    assert!(run(&member_chain)
+        .unwrap_err()
+        .contains("maximum nesting depth"));
+}
+
+#[test]
+fn accepts_double_danda_terminator() {
+    let source = "मान = १० + २०॥\nदर्शय(मान)॥\n";
+    assert_eq!(run(source).unwrap(), "30\n");
+}
+
+#[test]
+fn preserves_thread_parallel_worker_output_on_error() {
+    let source = r#"
+        import thread;
+        def fail_after_print() {
+            print("from_worker");
+            x = 1 / 0;
+            return x;
+        }
+        thread.parallel(["fail_after_print"]);
+    "#;
+    let (out, res) = crate::run_source_with_output(source, &crate::RuntimeConfig::default());
+    assert_eq!(out, "from_worker\n");
+    assert!(res.unwrap_err().contains("division by zero"));
+}
+
+#[test]
 fn rejects_deeply_nested_brackets_without_stack_overflow() {
     let nested_lists = format!("let x = {}1{};", "[".repeat(200), "]".repeat(200));
     let nested_list_error = run(&nested_lists).unwrap_err();

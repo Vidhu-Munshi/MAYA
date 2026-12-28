@@ -310,7 +310,7 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
                 ',' => Some(TokenKind::Comma),
                 '.' => Some(TokenKind::Dot),
                 ':' => Some(TokenKind::Colon),
-                ';' | '।' => Some(TokenKind::Semicolon),
+                ';' | '।' | '॥' => Some(TokenKind::Semicolon),
                 '=' if chars.get(i + 1) == Some(&'=') => {
                     i += 1;
                     Some(TokenKind::EqualEqual)
