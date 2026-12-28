@@ -326,6 +326,38 @@ Hindi/Devanagari keywords, `do-while`, native compiler और GUI APIs अभी
 नहीं हैं। भविष्य के GUI APIs में केवल Swing-style components expose किए जाएँगे;
 low-level desktop APIs MAYA language interface का हिस्सा नहीं होंगे।
 
+### Entry function syntax
+
+MAYA अब C-जैसे entry functions और Hindi/Sanskrit aliases स्वीकार करता है।
+एक source file में एक ही entry function होना चाहिए। Entry function arguments
+नहीं लेता; supported forms हैं:
+
+```text
+int main() {
+    print("Hello");
+    return 0;
+}
+```
+
+```text
+void main() {
+    print("Hello");
+}
+```
+
+```text
+पूर्णांक मुख्य() {
+    दर्शय("नमस्ते");
+    प्रत्यर्पय 0;
+}
+```
+
+```text
+शून्य मुख्य() {
+    दर्शय("नमस्ते");
+}
+```
+
 ### प्रस्तावित संस्कृत और हिंदी नामकरण
 
 MAYA में मुख्य Hindi/Sanskrit keywords के पहले executable aliases implement किए गए
