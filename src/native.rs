@@ -10,6 +10,16 @@ pub(crate) fn truthy(value: Value) -> Result<bool, String> {
     }
 }
 
+pub(crate) fn builtin_len(arguments: &[Value]) -> Result<Value, String> {
+    match arguments {
+        [Value::String(s)] => Ok(Value::Integer(s.chars().count() as i64)),
+        [Value::List(items)] => Ok(Value::Integer(items.len() as i64)),
+        [Value::Dict(map)] => Ok(Value::Integer(map.len() as i64)),
+        [_] => Err("len() expects a string, list, or dict".to_string()),
+        _ => Err("len() expects exactly one argument".to_string()),
+    }
+}
+
 fn call_math(name: &str, arguments: &[Value]) -> Result<Value, String> {
     match (name, arguments) {
         ("abs", [Value::Integer(value)]) => value
@@ -77,6 +87,9 @@ pub(crate) fn evaluate_binary(left: Value, op: BinaryOp, right: Value) -> Result
             } else {
                 a != b
             }))
+        }
+        (Value::String(a), Value::String(b)) if matches!(op, Add) => {
+            Ok(Value::String(format!("{a}{b}")))
         }
         (Value::String(a), Value::String(b)) if matches!(op, Equal | NotEqual) => {
             Ok(Value::Boolean(if matches!(op, Equal) {

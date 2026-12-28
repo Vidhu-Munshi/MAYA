@@ -49,6 +49,7 @@ pub(crate) struct SpannedStmt {
 pub(crate) enum Stmt {
     Let(String, Expr),
     Assign(String, Expr),
+    AssignIndex(String, Expr, Expr),
     AssignMember(String, String, Expr),
     Print(Vec<Expr>),
     Expression(Expr),
@@ -553,6 +554,16 @@ impl Parser {
                     body: body?,
                 })
             }
+            TokenKind::Identifier(_) if self.peek_is_index_assign() => {
+                let target = self.identifier("expected a variable name")?;
+                self.consume(TokenKind::LeftBracket, "expected '['")?;
+                let index = self.expression()?;
+                self.consume(TokenKind::RightBracket, "expected ']' after index")?;
+                self.consume(TokenKind::Equal, "expected '='")?;
+                let value = self.expression()?;
+                self.consume(TokenKind::Semicolon, "expected ';' after index assignment")?;
+                Ok(Stmt::AssignIndex(target, index, value))
+            }
             TokenKind::Identifier(_) | TokenKind::This if self.peek_is_member_assign() => {
                 let target = match self.advance().kind.clone() {
                     TokenKind::This => "this".to_string(),
@@ -916,6 +927,36 @@ impl Parser {
         self.tokens
             .get(self.current + 1)
             .is_some_and(|token| token.kind == TokenKind::Equal)
+    }
+
+    fn peek_is_index_assign(&self) -> bool {
+        if !self
+            .tokens
+            .get(self.current + 1)
+            .is_some_and(|t| t.kind == TokenKind::LeftBracket)
+        {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut i = self.current + 1;
+        while let Some(tok) = self.tokens.get(i) {
+            match tok.kind {
+                TokenKind::LeftBracket => depth += 1,
+                TokenKind::RightBracket => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return self
+                            .tokens
+                            .get(i + 1)
+                            .is_some_and(|next| next.kind == TokenKind::Equal);
+                    }
+                }
+                TokenKind::Eof | TokenKind::Semicolon => return false,
+                _ => {}
+            }
+            i += 1;
+        }
+        false
     }
 
     fn peek_is_member_assign(&self) -> bool {

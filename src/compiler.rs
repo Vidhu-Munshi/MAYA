@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::fmt::Write as FmtWrite;
 
-use crate::native::{evaluate_binary, truthy};
-use crate::parser::{BinaryOp, Expr, Program, SpannedStmt, Stmt};
-use crate::runtime::with_line;
+use crate::native::{builtin_len, evaluate_binary, truthy};
+use crate::parser::{BinaryOp, Expr, Program, SpannedStmt, Stmt, ValueType};
+use crate::runtime::{value_matches_type, with_line};
 use crate::value::Value;
 
 #[derive(Clone, Debug)]
@@ -11,6 +11,7 @@ pub(crate) enum OpCode {
     Push(Value),
     Load(String),
     Store(String),
+    StoreIndex(String),
     Declare(String),
     Binary(BinaryOp),
     Neg,
@@ -27,7 +28,8 @@ pub(crate) enum OpCode {
 
 #[derive(Clone, Debug)]
 pub(crate) struct CompiledFunction {
-    pub(crate) params: Vec<String>,
+    pub(crate) params: Vec<(String, ValueType)>,
+    pub(crate) return_type: Option<ValueType>,
     pub(crate) code: Vec<OpCode>,
     pub(crate) lines: Vec<usize>,
 }
@@ -54,7 +56,8 @@ impl Chunk {
             let _ = writeln!(out, "{ip:04}  {op:?}");
         }
         for (name, func) in &self.functions {
-            let _ = writeln!(out, "fn {name}({}):", func.params.join(", "));
+            let params: Vec<&str> = func.params.iter().map(|(p, _)| p.as_str()).collect();
+            let _ = writeln!(out, "fn {name}({}):", params.join(", "));
             for (ip, op) in func.code.iter().enumerate() {
                 let _ = writeln!(out, "  {ip:04}  {op:?}");
             }
@@ -83,7 +86,8 @@ pub(crate) fn compile(program: &Program) -> Result<Chunk, String> {
         chunk.functions.insert(
             name.clone(),
             CompiledFunction {
-                params: func.parameters.iter().map(|(p, _)| p.clone()).collect(),
+                params: func.parameters.clone(),
+                return_type: func.return_type,
                 code: fn_chunk.code,
                 lines: fn_chunk.lines,
             },
@@ -116,6 +120,11 @@ fn compile_stmt(
         Stmt::Assign(name, expr) => {
             compile_expr(expr, line, chunk)?;
             emit(chunk, OpCode::Store(name.clone()), line);
+        }
+        Stmt::AssignIndex(target, index, value) => {
+            compile_expr(index, line, chunk)?;
+            compile_expr(value, line, chunk)?;
+            emit(chunk, OpCode::StoreIndex(target.clone()), line);
         }
         Stmt::Print(exprs) => {
             for expr in exprs {
@@ -298,83 +307,121 @@ fn compile_expr(expr: &Expr, line: usize, chunk: &mut Chunk) -> Result<(), Strin
     Ok(())
 }
 
-pub(crate) fn execute_into(chunk: &Chunk, max_steps: usize, output: &mut String) -> Result<(), String> {
-    let mut globals: HashMap<String, Value> = HashMap::new();
-    let mut top_locals: HashMap<String, Value> = HashMap::new();
-    let mut steps = 0;
-    exec_code(
-        &chunk.code,
-        &chunk.lines,
-        &chunk.functions,
-        &mut globals,
-        &mut top_locals,
-        output,
-        &mut steps,
-        max_steps,
-        0,
-    )?;
-    Ok(())
+struct CallFrame<'a> {
+    code: &'a [OpCode],
+    lines: &'a [usize],
+    ip: usize,
+    locals: HashMap<String, Value>,
+    return_type: Option<ValueType>,
+    func_name: Option<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn exec_code(
-    code: &[OpCode],
-    lines: &[usize],
-    functions: &HashMap<String, CompiledFunction>,
-    globals: &mut HashMap<String, Value>,
-    locals: &mut HashMap<String, Value>,
-    output: &mut String,
-    steps: &mut usize,
+pub(crate) fn execute_into(
+    chunk: &Chunk,
     max_steps: usize,
-    depth: usize,
-) -> Result<Value, String> {
+    output: &mut String,
+) -> Result<(), String> {
+    let mut globals: HashMap<String, Value> = HashMap::new();
     let mut stack: Vec<Value> = Vec::new();
-    let mut ip = 0;
-    while ip < code.len() {
-        let line = lines[ip];
-        if *steps >= max_steps {
+    let mut frames: Vec<CallFrame<'_>> = vec![CallFrame {
+        code: &chunk.code,
+        lines: &chunk.lines,
+        ip: 0,
+        locals: HashMap::new(),
+        return_type: None,
+        func_name: None,
+    }];
+    let mut steps = 0usize;
+
+    while !frames.is_empty() {
+        let depth = frames.len() - 1;
+        let frame = frames.last_mut().expect("frame");
+        if frame.ip >= frame.code.len() {
+            let ret = if depth > 0 {
+                Value::Null
+            } else {
+                break;
+            };
+            let finished = frames.pop().expect("frame");
+            if let Some(expected) = finished.return_type {
+                if !value_matches_type(&ret, expected) {
+                    let fname = finished.func_name.unwrap_or_default();
+                    let err_line = frames.last().map_or(0, |f| f.lines[f.ip.saturating_sub(1)]);
+                    return Err(with_line(
+                        format!("function '{fname}' returned the wrong type"),
+                        err_line,
+                    ));
+                }
+            }
+            stack.push(ret);
+            continue;
+        }
+        let line = frame.lines[frame.ip];
+        if steps >= max_steps {
             return Err(with_line(
                 format!("VM stopped after reaching the {max_steps}-step limit"),
                 line,
             ));
         }
-        *steps += 1;
-        let op = code[ip].clone();
-        ip += 1;
-        let step_result: Result<Option<Value>, String> = match op {
+        steps += 1;
+        let op = frame.code[frame.ip].clone();
+        frame.ip += 1;
+
+        let step_result: Result<(), String> = match op {
             OpCode::Push(val) => {
                 stack.push(val);
-                Ok(None)
+                Ok(())
             }
-            OpCode::Load(name) => locals
+            OpCode::Load(name) => frame
+                .locals
                 .get(&name)
                 .or_else(|| globals.get(&name))
                 .cloned()
                 .ok_or_else(|| format!("undefined variable '{name}'"))
-                .map(|val| {
-                    stack.push(val);
-                    None
-                }),
+                .map(|val| stack.push(val)),
             OpCode::Declare(name) | OpCode::Store(name) => stack
                 .pop()
                 .ok_or_else(|| "VM stack underflow".to_string())
                 .map(|val| {
                     if depth == 0 {
                         globals.insert(name, val);
-                    } else if let Some(slot) = locals.get_mut(&name) {
+                    } else if let Some(slot) = frame.locals.get_mut(&name) {
                         *slot = val;
                     } else if let Some(slot) = globals.get_mut(&name) {
                         *slot = val;
                     } else {
-                        locals.insert(name, val);
+                        frame.locals.insert(name, val);
                     }
-                    None
                 }),
+            OpCode::StoreIndex(name) => (|| {
+                let value = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
+                let index = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
+                let Value::Integer(idx) = index else {
+                    return Err("list index must be an integer".to_string());
+                };
+                let idx = usize::try_from(idx)
+                    .map_err(|_| "list index must not be negative".to_string())?;
+                let target = if let Some(v) = frame.locals.get_mut(&name) {
+                    v
+                } else if let Some(v) = globals.get_mut(&name) {
+                    v
+                } else {
+                    return Err(format!("undefined variable '{name}'"));
+                };
+                let Value::List(items) = target else {
+                    return Err(format!("'{name}' is not a list"));
+                };
+                if idx >= items.len() {
+                    return Err(format!("list index {idx} is out of bounds"));
+                }
+                items[idx] = value;
+                Ok(())
+            })(),
             OpCode::Binary(op) => (|| {
                 let right = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
                 let left = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
                 stack.push(evaluate_binary(left, op, right)?);
-                Ok(None)
+                Ok(())
             })(),
             OpCode::Neg => (|| {
                 let val = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
@@ -385,18 +432,18 @@ fn exec_code(
                     Value::Float(f) if f.is_finite() => stack.push(Value::Float(-f)),
                     _ => return Err("unary '-' requires a number".to_string()),
                 }
-                Ok(None)
+                Ok(())
             })(),
             OpCode::Not => (|| {
                 let val = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
                 stack.push(Value::Boolean(!truthy(val)?));
-                Ok(None)
+                Ok(())
             })(),
             OpCode::MakeList(count) => (|| {
                 let start = stack.len().checked_sub(count).ok_or("VM stack underflow")?;
                 let items = stack.split_off(start);
                 stack.push(Value::List(items));
-                Ok(None)
+                Ok(())
             })(),
             OpCode::Print(count) => (|| {
                 let start = stack.len().checked_sub(count).ok_or("VM stack underflow")?;
@@ -408,24 +455,31 @@ fn exec_code(
                     let _ = write!(output, "{item}");
                 }
                 output.push('\n');
-                Ok(None)
+                Ok(())
             })(),
             OpCode::Jump(target) => {
-                ip = target;
-                Ok(None)
+                frame.ip = target;
+                Ok(())
             }
             OpCode::JumpIfFalse(target) => (|| {
                 let cond = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
                 if !truthy(cond)? {
-                    ip = target;
+                    frame.ip = target;
                 }
-                Ok(None)
+                Ok(())
             })(),
             OpCode::Call(name, argc) => (|| {
-                if depth >= 64 {
-                    return Err("VM exceeded maximum call depth (64)".to_string());
+                let start = stack.len().checked_sub(argc).ok_or("VM stack underflow")?;
+                let args = stack.split_off(start);
+                if matches!(name.as_str(), "len" | "लंबाई") {
+                    stack.push(builtin_len(&args)?);
+                    return Ok(());
                 }
-                let func = functions
+                if depth >= 256 {
+                    return Err("VM exceeded maximum call depth (256)".to_string());
+                }
+                let func = chunk
+                    .functions
                     .get(&name)
                     .ok_or_else(|| format!("undefined function '{name}'"))?;
                 if argc != func.params.len() {
@@ -434,38 +488,48 @@ fn exec_code(
                         func.params.len()
                     ));
                 }
-                let start = stack.len().checked_sub(argc).ok_or("VM stack underflow")?;
-                let args = stack.split_off(start);
                 let mut fn_locals = HashMap::new();
-                for (p, v) in func.params.iter().zip(args) {
+                for ((p, expected), v) in func.params.iter().zip(args) {
+                    if !value_matches_type(&v, *expected) {
+                        return Err(format!("argument for '{p}' has the wrong type"));
+                    }
                     fn_locals.insert(p.clone(), v);
                 }
-                let ret = exec_code(
-                    &func.code,
-                    &func.lines,
-                    functions,
-                    globals,
-                    &mut fn_locals,
-                    output,
-                    steps,
-                    max_steps,
-                    depth + 1,
-                )?;
-                stack.push(ret);
-                Ok(None)
+                frames.push(CallFrame {
+                    code: &func.code,
+                    lines: &func.lines,
+                    ip: 0,
+                    locals: fn_locals,
+                    return_type: func.return_type,
+                    func_name: Some(name),
+                });
+                Ok(())
             })(),
-            OpCode::Return => Ok(Some(stack.pop().unwrap_or(Value::Null))),
+            OpCode::Return => {
+                let ret = stack.pop().unwrap_or(Value::Null);
+                let finished = frames.pop().expect("frame");
+                if let Some(expected) = finished.return_type {
+                    if !value_matches_type(&ret, expected) {
+                        let fname = finished.func_name.unwrap_or_default();
+                        let err_line = frames.last().map_or(line, |f| f.lines[f.ip.saturating_sub(1)]);
+                        return Err(with_line(
+                            format!("function '{fname}' returned the wrong type"),
+                            err_line,
+                        ));
+                    }
+                }
+                stack.push(ret);
+                Ok(())
+            }
             OpCode::Pop => {
                 stack.pop();
-                Ok(None)
+                Ok(())
             }
             OpCode::Halt => break,
         };
-        if let Some(value) = step_result.map_err(|err| with_line(err, line))? {
-            return Ok(value);
-        }
+        step_result.map_err(|err| with_line(err, line))?;
     }
-    Ok(Value::Null)
+    Ok(())
 }
 
 fn emit(chunk: &mut Chunk, op: OpCode, line: usize) -> usize {

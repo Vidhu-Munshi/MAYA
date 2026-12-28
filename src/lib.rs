@@ -47,8 +47,8 @@ pub fn run_vm_with_output(source: &str, config: &RuntimeConfig) -> (String, Resu
 }
 
 pub struct ReplSession {
-    runtime: Runtime,
-    variables: Variables,
+    runtime: Option<Runtime>,
+    variables: Option<Variables>,
     config: RuntimeConfig,
     classes: HashMap<String, parser::ClassDecl>,
     interfaces: HashMap<String, parser::InterfaceDecl>,
@@ -65,8 +65,8 @@ impl ReplSession {
             &config,
         );
         Self {
-            runtime,
-            variables: Variables::new(),
+            runtime: Some(runtime),
+            variables: Some(Variables::new()),
             config,
             classes: HashMap::new(),
             interfaces: HashMap::new(),
@@ -154,31 +154,71 @@ impl ReplSession {
         }
         self.classes = all_classes;
         self.interfaces = all_interfaces;
-        self.runtime
-            .merge_repl_definitions(functions, classes, modules, aliases, imported_symbols);
-        self.runtime.output.clear();
-        self.runtime.reset_steps();
-        let result = if let Some(entry_point) = entry_point {
-            self.runtime.execute_entry(&entry_point, &mut self.variables)
-        } else {
-            match self
-                .runtime
-                .execute_statements(&statements, &mut self.variables)
-            {
-                Ok(Some(ControlFlow::Return(_))) => {
-                    Err("return cannot be used outside a function".to_string())
+        let mut runtime = self.runtime.take().expect("repl runtime");
+        let mut variables = self.variables.take().expect("repl variables");
+        runtime.merge_repl_definitions(functions, classes, modules, aliases, imported_symbols);
+        runtime.output.clear();
+        runtime.reset_steps();
+        // Run on an 8 MB stack thread so deep recursion in REPL works in Windows debug builds.
+        let handle = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                let result = if let Some(entry_point) = entry_point {
+                    runtime.execute_entry(&entry_point, &mut variables)
+                } else {
+                    match runtime.execute_statements(&statements, &mut variables) {
+                        Ok(Some(ControlFlow::Return(_))) => {
+                            Err("return cannot be used outside a function".to_string())
+                        }
+                        Ok(Some(ControlFlow::Break)) => {
+                            Err("'break' cannot be used outside a loop".to_string())
+                        }
+                        Ok(Some(ControlFlow::Continue)) => {
+                            Err("'continue' cannot be used outside a loop".to_string())
+                        }
+                        Ok(None) => Ok(()),
+                        Err(err) => Err(err),
+                    }
+                };
+                let output = std::mem::take(&mut runtime.output);
+                (runtime, variables, output, result)
+            });
+        match handle {
+            Ok(h) => match h.join() {
+                Ok((runtime, variables, output, result)) => {
+                    self.runtime = Some(runtime);
+                    self.variables = Some(variables);
+                    (output, result)
                 }
-                Ok(Some(ControlFlow::Break)) => {
-                    Err("'break' cannot be used outside a loop".to_string())
+                Err(_) => {
+                    self.runtime = Some(Runtime::new(
+                        HashMap::new(),
+                        HashMap::new(),
+                        HashSet::new(),
+                        HashMap::new(),
+                        HashMap::new(),
+                        &self.config,
+                    ));
+                    self.variables = Some(Variables::new());
+                    (String::new(), Err("REPL thread panicked".to_string()))
                 }
-                Ok(Some(ControlFlow::Continue)) => {
-                    Err("'continue' cannot be used outside a loop".to_string())
-                }
-                Ok(None) => Ok(()),
-                Err(err) => Err(err),
+            },
+            Err(err) => {
+                self.runtime = Some(Runtime::new(
+                    HashMap::new(),
+                    HashMap::new(),
+                    HashSet::new(),
+                    HashMap::new(),
+                    HashMap::new(),
+                    &self.config,
+                ));
+                self.variables = Some(Variables::new());
+                (
+                    String::new(),
+                    Err(format!("failed to start REPL thread: {err}")),
+                )
             }
-        };
-        (std::mem::take(&mut self.runtime.output), result)
+        }
     }
 }
 
@@ -238,25 +278,36 @@ fn execute_program_with_output(
     match prepare_runtime(program, project_root, config) {
         Err(err) => (String::new(), Err(err)),
         Ok((mut runtime, statements, entry_point)) => {
-            let mut variables = Variables::new();
-            let result = if let Some(entry_point) = entry_point {
-                runtime.execute_entry(&entry_point, &mut variables)
-            } else {
-                match runtime.execute_statements(&statements, &mut variables) {
-                    Ok(Some(ControlFlow::Return(_))) => {
-                        Err("return cannot be used outside a function".to_string())
-                    }
-                    Ok(Some(ControlFlow::Break)) => {
-                        Err("'break' cannot be used outside a loop".to_string())
-                    }
-                    Ok(Some(ControlFlow::Continue)) => {
-                        Err("'continue' cannot be used outside a loop".to_string())
-                    }
-                    Ok(None) => Ok(()),
-                    Err(err) => Err(err),
-                }
-            };
-            (runtime.output, result)
+            // Use an 8 MB thread stack so deep recursion works in Windows debug builds.
+            let handle = std::thread::Builder::new()
+                .stack_size(8 * 1024 * 1024)
+                .spawn(move || {
+                    let mut variables = Variables::new();
+                    let result = if let Some(entry_point) = entry_point {
+                        runtime.execute_entry(&entry_point, &mut variables)
+                    } else {
+                        match runtime.execute_statements(&statements, &mut variables) {
+                            Ok(Some(ControlFlow::Return(_))) => {
+                                Err("return cannot be used outside a function".to_string())
+                            }
+                            Ok(Some(ControlFlow::Break)) => {
+                                Err("'break' cannot be used outside a loop".to_string())
+                            }
+                            Ok(Some(ControlFlow::Continue)) => {
+                                Err("'continue' cannot be used outside a loop".to_string())
+                            }
+                            Ok(None) => Ok(()),
+                            Err(err) => Err(err),
+                        }
+                    };
+                    (runtime.output, result)
+                });
+            match handle {
+                Ok(h) => h
+                    .join()
+                    .unwrap_or_else(|_| (String::new(), Err("interpreter thread panicked".to_string()))),
+                Err(err) => (String::new(), Err(format!("failed to start runtime thread: {err}"))),
+            }
         }
     }
 }

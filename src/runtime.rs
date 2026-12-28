@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::native::{
-    call_native_module, class_labels, classification_accuracy, evaluate_binary, finite_float,
-    gaussian_nb_probabilities, knn_predictions, linear_regression, logistic_probability,
-    numeric_list, numeric_matrix, predict_row, train_gaussian_nb, train_logistic_regression,
-    truthy,
+    builtin_len, call_native_module, class_labels, classification_accuracy, evaluate_binary,
+    finite_float, gaussian_nb_probabilities, knn_predictions, linear_regression,
+    logistic_probability, numeric_list, numeric_matrix, predict_row, train_gaussian_nb,
+    train_logistic_regression, truthy,
 };
 use crate::parser::{BinaryOp, ClassDecl, Expr, Function, SpannedStmt, Stmt, ValueType};
 
@@ -31,7 +31,7 @@ use crate::value::{
     Value, Variables,
 };
 
-fn value_matches_type(value: &Value, expected: ValueType) -> bool {
+pub(crate) fn value_matches_type(value: &Value, expected: ValueType) -> bool {
     match expected {
         ValueType::Integer => matches!(value, Value::Integer(_)),
         ValueType::Float => matches!(value, Value::Integer(_) | Value::Float(_)),
@@ -55,7 +55,7 @@ impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             max_steps: 100_000,
-            max_call_depth: 64,
+            max_call_depth: 256,
             max_imported_modules: 256,
             max_threads: 16,
             max_thread_depth: 4,
@@ -224,6 +224,24 @@ impl Runtime {
                         None
                     })
                 }
+                Stmt::AssignIndex(target, index_expr, value_expr) => (|| {
+                    let index = self.evaluate(index_expr, variables)?;
+                    let value = self.evaluate(value_expr, variables)?;
+                    let Value::Integer(idx) = index else {
+                        return Err("list index must be an integer".to_string());
+                    };
+                    let idx = usize::try_from(idx)
+                        .map_err(|_| "list index must not be negative".to_string())?;
+                    let Some(Value::List(mut items)) = variables.get(target).cloned() else {
+                        return Err(format!("'{target}' is not a list"));
+                    };
+                    if idx >= items.len() {
+                        return Err(format!("list index {idx} is out of bounds"));
+                    }
+                    items[idx] = value;
+                    variables.assign(target, Value::List(items));
+                    Ok(None)
+                })(),
                 Stmt::AssignMember(target, field, expr) => (|| {
                     let value = self.evaluate(expr, variables)?;
                     let Some(Value::Object { class_name, mut fields }) = variables.get(target).cloned() else {
@@ -522,6 +540,10 @@ impl Runtime {
             .iter()
             .map(|argument| self.evaluate(argument, caller_variables))
             .collect::<Result<Vec<_>, _>>()?;
+
+        if matches!(name, "len" | "लंबाई") {
+            return builtin_len(&values);
+        }
 
         if let Some(symbol) = self.imported_symbols.get(name) {
             return match symbol.as_str() {

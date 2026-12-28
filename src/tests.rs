@@ -435,6 +435,71 @@ fn repl_session_remembers_variables_functions_and_multiline_code() {
     let (_, good_cls) =
         session.eval("class Good implements HasLabel { def label(): string { return \"hi\"; } }");
     assert!(good_cls.is_ok());
+
+    // Deep recursion works inside REPL on an 8 MB thread stack.
+    let (_, rec_def) = session.eval(
+        "def sum_to(int n): int {\n    if (n <= 0) { return 0; }\n    return n + sum_to(n - 1);\n}\n",
+    );
+    assert!(rec_def.is_ok());
+    let (rec_out, rec_res) = session.eval("print(sum_to(100));");
+    assert!(rec_res.is_ok());
+    assert_eq!(rec_out, "5050\n");
+}
+
+#[test]
+fn supports_list_item_assignment_string_concat_len_recursion_and_vm_type_checks() {
+    let basics = r#"
+        x = [1, 2, 3];
+        x[0] = 5;
+        print(x);
+        print("a" + "b", "नमस्ते" + " दुनिया");
+        print(len(x), len("hello"), लंबाई("नमस्ते"));
+    "#;
+    assert_eq!(
+        run(basics).unwrap(),
+        "[5, 2, 3]\nab नमस्ते दुनिया\n3 5 6\n"
+    );
+    assert_eq!(
+        crate::run_vm(basics, &crate::RuntimeConfig::default()).unwrap(),
+        "[5, 2, 3]\nab नमस्ते दुनिया\n3 5 6\n"
+    );
+
+    let oob = "x = [1];\nx[2] = 9;\n";
+    assert_eq!(
+        run(oob).unwrap_err(),
+        "line 2: list index 2 is out of bounds"
+    );
+    assert_eq!(
+        crate::run_vm(oob, &crate::RuntimeConfig::default()).unwrap_err(),
+        "line 2: list index 2 is out of bounds"
+    );
+
+    let rec = "def sum_to(int n): int {\n    if (n <= 0) { return 0; }\n    return n + sum_to(n - 1);\n}\nprint(sum_to(100));\n";
+    assert_eq!(run(rec).unwrap(), "5050\n");
+    assert_eq!(
+        crate::run_vm(rec, &crate::RuntimeConfig::default()).unwrap(),
+        "5050\n"
+    );
+
+    let bad_arg = "def f(int a) { return a; }\nprint(f(\"hello\"));\n";
+    assert_eq!(
+        run(bad_arg).unwrap_err(),
+        "line 2: argument for 'a' has the wrong type"
+    );
+    assert_eq!(
+        crate::run_vm(bad_arg, &crate::RuntimeConfig::default()).unwrap_err(),
+        "line 2: argument for 'a' has the wrong type"
+    );
+
+    let bad_ret = "def g(): int { return \"nope\"; }\nprint(g());\n";
+    assert_eq!(
+        run(bad_ret).unwrap_err(),
+        "line 2: function 'g' returned the wrong type"
+    );
+    assert_eq!(
+        crate::run_vm(bad_ret, &crate::RuntimeConfig::default()).unwrap_err(),
+        "line 2: function 'g' returned the wrong type"
+    );
 }
 
 #[test]
