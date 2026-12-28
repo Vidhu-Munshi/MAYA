@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::lexer::{Token, TokenKind};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Expr {
+    Null,
     Integer(i64),
     Float(f64),
     Boolean(bool),
@@ -12,9 +13,12 @@ pub(crate) enum Expr {
     Call(String, Vec<Expr>),
     CallMember(Box<Expr>, String, Vec<Expr>),
     Member(Box<Expr>, String),
+    New(String, Vec<Expr>),
+    SuperCall(String, Vec<Expr>),
     Index(Box<Expr>, Box<Expr>),
     List(Vec<Expr>),
     UnaryMinus(Box<Expr>),
+    UnaryNot(Box<Expr>),
     Binary(Box<Expr>, BinaryOp, Box<Expr>),
 }
 
@@ -24,6 +28,9 @@ pub(crate) enum BinaryOp {
     Subtract,
     Multiply,
     Divide,
+    Modulo,
+    And,
+    Or,
     Equal,
     NotEqual,
     Less,
@@ -36,6 +43,7 @@ pub(crate) enum BinaryOp {
 pub(crate) enum Stmt {
     Let(String, Expr),
     Assign(String, Expr),
+    AssignMember(String, String, Expr),
     Print(Vec<Expr>),
     Expression(Expr),
     If {
@@ -60,20 +68,41 @@ pub(crate) enum ValueType {
     Integer,
     Float,
     Boolean,
+    String,
+    List,
+    Any,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct Function {
     pub(crate) parameters: Vec<(String, ValueType)>,
+    pub(crate) return_type: Option<ValueType>,
+    pub(crate) is_private: bool,
     pub(crate) body: Vec<Stmt>,
     pub(crate) module: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ClassDecl {
+    pub(crate) parent: Option<String>,
+    pub(crate) interfaces: Vec<String>,
+    pub(crate) private_fields: HashSet<String>,
+    pub(crate) methods: HashMap<String, Function>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct InterfaceDecl {
+    pub(crate) required_methods: Vec<String>,
 }
 
 #[derive(Debug)]
 pub(crate) struct Program {
     pub(crate) imports: Vec<ImportDecl>,
     pub(crate) functions: HashMap<String, Function>,
+    pub(crate) classes: HashMap<String, ClassDecl>,
+    pub(crate) interfaces: HashMap<String, InterfaceDecl>,
     pub(crate) statements: Vec<Stmt>,
+    pub(crate) entry_point: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -104,7 +133,10 @@ impl Parser {
         let mut program = Program {
             imports: Vec::new(),
             functions: HashMap::new(),
+            classes: HashMap::new(),
+            interfaces: HashMap::new(),
             statements: Vec::new(),
+            entry_point: None,
         };
         let mut code_started = false;
         while !matches!(&self.peek().kind, TokenKind::Eof) {
@@ -122,6 +154,31 @@ impl Parser {
                         return Err(self.error(&format!("function '{name}' is already defined")));
                     }
                 }
+                TokenKind::Interface => {
+                    code_started = true;
+                    let (name, iface) = self.interface_declaration()?;
+                    if program.interfaces.insert(name.clone(), iface).is_some() {
+                        return Err(self.error(&format!("interface '{name}' is already defined")));
+                    }
+                }
+                TokenKind::Class => {
+                    code_started = true;
+                    let (name, class_decl) = self.class_declaration()?;
+                    if program.classes.insert(name.clone(), class_decl).is_some() {
+                        return Err(self.error(&format!("class '{name}' is already defined")));
+                    }
+                }
+                _ if self.entry_function_start() => {
+                    code_started = true;
+                    let (name, function) = self.entry_function_declaration()?;
+                    if program.entry_point.is_some() {
+                        return Err(self.error("only one entry function can be defined"));
+                    }
+                    if program.functions.insert(name.clone(), function).is_some() {
+                        return Err(self.error(&format!("function '{name}' is already defined")));
+                    }
+                    program.entry_point = Some(name);
+                }
                 _ => {
                     code_started = true;
                     program.statements.push(self.statement()?);
@@ -133,7 +190,10 @@ impl Parser {
 
     fn import_declaration(&mut self) -> Result<ImportDecl, String> {
         if self.matches(&TokenKind::From) {
-            let module = self.module_path("expected a module name after 'from'")?;
+            let raw_module = self.module_path("expected a module name after 'from'")?;
+            let module = crate::aliases::resolve_module(&raw_module)
+                .map(str::to_string)
+                .unwrap_or(raw_module);
             self.consume(TokenKind::Import, "expected 'import' after module name")?;
             let symbol = self.identifier("expected a name after 'import'")?;
             self.consume(TokenKind::Semicolon, "expected ';' after import")?;
@@ -144,18 +204,184 @@ impl Parser {
             })
         } else {
             self.consume(TokenKind::Import, "expected 'import'")?;
-            let module = self.module_path("expected a module name after 'import'")?;
-            let alias = if self.matches(&TokenKind::As) {
+            let raw_module = self.module_path("expected a module name after 'import'")?;
+            let explicit_alias = if self.matches(&TokenKind::As) {
                 Some(self.identifier("expected an alias after 'as'")?)
             } else {
                 None
             };
+            let alias = explicit_alias.or_else(|| {
+                crate::aliases::default_module_alias(&raw_module).map(str::to_string)
+            });
+            let module = crate::aliases::resolve_module(&raw_module)
+                .map(str::to_string)
+                .unwrap_or(raw_module);
             self.consume(TokenKind::Semicolon, "expected ';' after import")?;
             Ok(ImportDecl {
                 module,
                 alias,
                 symbol: None,
             })
+        }
+    }
+
+    fn entry_function_start(&self) -> bool {
+        let Some(next) = self.tokens.get(self.current + 1) else {
+            return matches!(
+                &self.peek().kind,
+                TokenKind::Identifier(name) if name == "main" || name == "मुख्य"
+            );
+        };
+        match &self.peek().kind {
+            TokenKind::ReservedKeyword(name)
+                if matches!(name.as_str(), "int" | "void" | "bool" | "float") =>
+            {
+                matches!(&next.kind, TokenKind::Identifier(name)
+                    if name == "main" || name == "मुख्य")
+            }
+            TokenKind::Identifier(name) if name == "main" || name == "मुख्य" => {
+                matches!(&next.kind, TokenKind::LeftParen)
+            }
+            _ => false,
+        }
+    }
+
+    fn entry_function_declaration(&mut self) -> Result<(String, Function), String> {
+        if let TokenKind::ReservedKeyword(ref name) = self.peek().kind {
+            if matches!(name.as_str(), "int" | "void" | "bool" | "float") {
+                self.advance();
+            }
+        }
+        let name = self.identifier("expected 'main' or 'मुख्य' after the entry return type")?;
+        if name != "main" && name != "मुख्य" {
+            return Err(self.error("only 'main' or 'मुख्य' can be used as an entry function"));
+        }
+        self.consume(TokenKind::LeftParen, "expected '(' after entry function name")?;
+        self.consume(TokenKind::RightParen, "entry functions do not accept parameters")?;
+        self.consume(TokenKind::LeftBrace, "expected '{' before entry function body")?;
+        self.in_function = true;
+        let body = self.parse_statements(true);
+        self.in_function = false;
+        Ok((
+            name,
+            Function {
+                parameters: Vec::new(),
+                return_type: None,
+                is_private: false,
+                body: body?,
+                module: None,
+            },
+        ))
+    }
+
+    fn interface_declaration(&mut self) -> Result<(String, InterfaceDecl), String> {
+        self.advance();
+        let name = self.identifier("expected an interface name after 'interface'")?;
+        self.consume(TokenKind::LeftBrace, "expected '{' before interface body")?;
+        let mut required_methods = Vec::new();
+        while !matches!(&self.peek().kind, TokenKind::RightBrace | TokenKind::Eof) {
+            self.consume(TokenKind::Def, "expected 'def' in interface body")?;
+            let method_name = self.identifier("expected method name in interface")?;
+            self.consume(TokenKind::LeftParen, "expected '(' after interface method name")?;
+            while !matches!(&self.peek().kind, TokenKind::RightParen | TokenKind::Eof) {
+                self.advance();
+            }
+            self.consume(TokenKind::RightParen, "expected ')' after interface parameters")?;
+            if self.matches(&TokenKind::Colon) {
+                let _ = self.parse_value_type()?;
+            }
+            self.consume(TokenKind::Semicolon, "expected ';' after interface method signature")?;
+            required_methods.push(method_name);
+        }
+        self.consume(TokenKind::RightBrace, "expected '}' after interface body")?;
+        Ok((name, InterfaceDecl { required_methods }))
+    }
+
+    fn class_declaration(&mut self) -> Result<(String, ClassDecl), String> {
+        self.advance();
+        let name = self.identifier("expected a class name after 'class'")?;
+        let parent = if self.matches(&TokenKind::Extends) {
+            Some(self.identifier("expected a parent class name after 'extends'")?)
+        } else {
+            None
+        };
+        let mut interfaces = Vec::new();
+        if self.matches(&TokenKind::Implements) {
+            loop {
+                interfaces.push(self.identifier("expected an interface name after 'implements'")?);
+                if !self.matches(&TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
+        self.consume(TokenKind::LeftBrace, "expected '{' before class body")?;
+        let mut methods = HashMap::new();
+        let mut private_fields = HashSet::new();
+        while !matches!(&self.peek().kind, TokenKind::RightBrace | TokenKind::Eof) {
+            let is_private = if self.matches(&TokenKind::Private) {
+                true
+            } else {
+                let _ = self.matches(&TokenKind::Public);
+                false
+            };
+            if matches!(&self.peek().kind, TokenKind::Def) {
+                let (method_name, mut method) = self.function_declaration()?;
+                method.is_private = is_private;
+                if methods.insert(method_name.clone(), method).is_some() {
+                    return Err(self.error(&format!("method '{method_name}' is already defined")));
+                }
+            } else if is_private && matches!(&self.peek().kind, TokenKind::Identifier(_)) {
+                let field_name = self.identifier("expected field name after 'private'")?;
+                self.consume(TokenKind::Semicolon, "expected ';' after private field declaration")?;
+                private_fields.insert(field_name);
+            } else {
+                return Err(self.error("expected method ('def') or field declaration inside class body"));
+            }
+        }
+        self.consume(TokenKind::RightBrace, "expected '}' after class body")?;
+        Ok((
+            name,
+            ClassDecl {
+                parent,
+                interfaces,
+                private_fields,
+                methods,
+            },
+        ))
+    }
+
+    fn parse_value_type(&mut self) -> Result<ValueType, String> {
+        match self.peek().kind.clone() {
+            TokenKind::ReservedKeyword(ref name) if name == "int" => {
+                self.advance();
+                Ok(ValueType::Integer)
+            }
+            TokenKind::ReservedKeyword(ref name) if name == "bool" => {
+                self.advance();
+                Ok(ValueType::Boolean)
+            }
+            TokenKind::ReservedKeyword(ref name) if name == "float" || name == "double" => {
+                self.advance();
+                Ok(ValueType::Float)
+            }
+            TokenKind::Identifier(ref name) if name == "string" || name == "पाठ" => {
+                self.advance();
+                Ok(ValueType::String)
+            }
+            TokenKind::Identifier(ref name) if name == "list" || name == "सूची" => {
+                self.advance();
+                Ok(ValueType::List)
+            }
+            TokenKind::Identifier(ref name) if name == "any" || name == "कुछभी" => {
+                self.advance();
+                Ok(ValueType::Any)
+            }
+            TokenKind::ReservedKeyword(name) => Err(self.error(&format!(
+                "parameter type '{name}' is recognized but not supported"
+            ))),
+            _ => Err(self.error(
+                "expected a type such as 'int', 'float', 'bool', 'string', 'list', or 'any'",
+            )),
         }
     }
 
@@ -166,30 +392,22 @@ impl Parser {
         let mut parameters: Vec<(String, ValueType)> = Vec::new();
         if !self.matches(&TokenKind::RightParen) {
             loop {
-                let value_type = match self.peek().kind.clone() {
-                    TokenKind::ReservedKeyword(ref name) if name == "int" => {
-                        self.advance();
-                        ValueType::Integer
-                    }
-                    TokenKind::ReservedKeyword(ref name) if name == "bool" => {
-                        self.advance();
-                        ValueType::Boolean
-                    }
-                    TokenKind::ReservedKeyword(ref name) if name == "float" || name == "double" => {
-                        self.advance();
-                        ValueType::Float
-                    }
-                    TokenKind::ReservedKeyword(name) => {
-                        return Err(self.error(&format!(
-                            "parameter type '{name}' is recognized but not supported"
-                        )))
-                    }
-                    _ => {
-                        return Err(self
-                            .error("expected a parameter type such as 'int', 'float', or 'bool'"))
-                    }
+                // Support both TypeScript-style `name: type` and existing `type name`.
+                let (parameter, value_type) = if matches!(&self.peek().kind, TokenKind::Identifier(_))
+                    && self
+                        .tokens
+                        .get(self.current + 1)
+                        .is_some_and(|t| t.kind == TokenKind::Colon)
+                {
+                    let param = self.identifier("expected a parameter name")?;
+                    self.consume(TokenKind::Colon, "expected ':' before parameter type")?;
+                    let vt = self.parse_value_type()?;
+                    (param, vt)
+                } else {
+                    let vt = self.parse_value_type()?;
+                    let param = self.identifier("expected a parameter name after its type")?;
+                    (param, vt)
                 };
-                let parameter = self.identifier("expected a parameter name after its type")?;
                 if parameters
                     .iter()
                     .any(|(existing, _)| existing == &parameter)
@@ -205,6 +423,11 @@ impl Parser {
                 self.consume(TokenKind::Comma, "expected ',' between parameters")?;
             }
         }
+        let return_type = if self.matches(&TokenKind::Colon) {
+            Some(self.parse_value_type()?)
+        } else {
+            None
+        };
         self.consume(TokenKind::LeftBrace, "expected '{' before function body")?;
         self.in_function = true;
         let body = self.parse_statements(true);
@@ -213,6 +436,8 @@ impl Parser {
             name,
             Function {
                 parameters,
+                return_type,
+                is_private: false,
                 body: body?,
                 module: None,
             },
@@ -297,6 +522,19 @@ impl Parser {
                     body: body?,
                 })
             }
+            TokenKind::Identifier(_) | TokenKind::This if self.peek_is_member_assign() => {
+                let target = match self.advance().kind.clone() {
+                    TokenKind::This => "this".to_string(),
+                    TokenKind::Identifier(name) => name,
+                    _ => unreachable!(),
+                };
+                self.consume(TokenKind::Dot, "expected '.'")?;
+                let field = self.identifier("expected a field name after '.'")?;
+                self.consume(TokenKind::Equal, "expected '='")?;
+                let value = self.expression()?;
+                self.consume(TokenKind::Semicolon, "expected ';' after field assignment")?;
+                Ok(Stmt::AssignMember(target, field, value))
+            }
             TokenKind::Identifier(name) if self.peek_next_is_equal() => {
                 self.advance();
                 self.consume(TokenKind::Equal, "expected '='")?;
@@ -304,7 +542,7 @@ impl Parser {
                 self.consume(TokenKind::Semicolon, "expected ';' after assignment")?;
                 Ok(Stmt::Assign(name, value))
             }
-            TokenKind::Identifier(_) => {
+            TokenKind::Identifier(_) | TokenKind::This | TokenKind::New | TokenKind::Super => {
                 let expression = self.expression()?;
                 self.consume(TokenKind::Semicolon, "expected ';' after expression")?;
                 Ok(Stmt::Expression(expression))
@@ -377,7 +615,23 @@ impl Parser {
     }
 
     fn expression(&mut self) -> Result<Expr, String> {
-        self.comparison()
+        self.logical_or()
+    }
+
+    fn logical_or(&mut self) -> Result<Expr, String> {
+        let mut expr = self.logical_and()?;
+        while self.matches(&TokenKind::OrOr) {
+            expr = Expr::Binary(Box::new(expr), BinaryOp::Or, Box::new(self.logical_and()?));
+        }
+        Ok(expr)
+    }
+
+    fn logical_and(&mut self) -> Result<Expr, String> {
+        let mut expr = self.comparison()?;
+        while self.matches(&TokenKind::AndAnd) {
+            expr = Expr::Binary(Box::new(expr), BinaryOp::And, Box::new(self.comparison()?));
+        }
+        Ok(expr)
     }
 
     fn comparison(&mut self) -> Result<Expr, String> {
@@ -418,6 +672,7 @@ impl Parser {
             let op = match self.peek().kind.clone() {
                 TokenKind::Star => BinaryOp::Multiply,
                 TokenKind::Slash => BinaryOp::Divide,
+                TokenKind::Percent => BinaryOp::Modulo,
                 _ => break,
             };
             self.advance();
@@ -429,6 +684,9 @@ impl Parser {
     fn unary(&mut self) -> Result<Expr, String> {
         if self.matches(&TokenKind::Minus) {
             return Ok(Expr::UnaryMinus(Box::new(self.unary()?)));
+        }
+        if self.matches(&TokenKind::Bang) {
+            return Ok(Expr::UnaryNot(Box::new(self.unary()?)));
         }
         self.postfix()
     }
@@ -462,10 +720,21 @@ impl Parser {
             TokenKind::True => Ok(Expr::Boolean(true)),
             TokenKind::False => Ok(Expr::Boolean(false)),
             TokenKind::String(value) => Ok(Expr::String(value)),
-            TokenKind::Null => Err(format!(
-                "line {}, column {}: null literal is recognized but not implemented yet",
-                token.line, token.column
-            )),
+            TokenKind::Null => Ok(Expr::Null),
+            TokenKind::This => Ok(Expr::Variable("this".to_string())),
+            TokenKind::Super => {
+                self.consume(TokenKind::Dot, "expected '.' after 'super'")?;
+                let method = self.identifier("expected method name after 'super.'")?;
+                self.consume(TokenKind::LeftParen, "expected '(' after super method name")?;
+                let args = self.arguments()?;
+                Ok(Expr::SuperCall(method, args))
+            }
+            TokenKind::New => {
+                let class_name = self.identifier("expected a class name after 'new'")?;
+                self.consume(TokenKind::LeftParen, "expected '(' after class name")?;
+                let args = self.arguments()?;
+                Ok(Expr::New(class_name, args))
+            }
             TokenKind::Identifier(name) => {
                 if self.matches(&TokenKind::LeftParen) {
                     return Ok(Expr::Call(name, self.arguments()?));
@@ -558,6 +827,20 @@ impl Parser {
         self.tokens
             .get(self.current + 1)
             .is_some_and(|token| token.kind == TokenKind::Equal)
+    }
+
+    fn peek_is_member_assign(&self) -> bool {
+        self.tokens
+            .get(self.current + 1)
+            .is_some_and(|t| t.kind == TokenKind::Dot)
+            && self
+                .tokens
+                .get(self.current + 2)
+                .is_some_and(|t| matches!(t.kind, TokenKind::Identifier(_)))
+            && self
+                .tokens
+                .get(self.current + 3)
+                .is_some_and(|t| t.kind == TokenKind::Equal)
     }
 
     fn peek(&self) -> &Token {

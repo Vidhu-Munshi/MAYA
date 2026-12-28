@@ -52,6 +52,9 @@ pub(crate) fn evaluate_binary(left: Value, op: BinaryOp, right: Value) -> Result
             Multiply => checked(a.checked_mul(*b)),
             Divide if *b == 0 => Err("division by zero".to_string()),
             Divide => checked(a.checked_div(*b)),
+            Modulo if *b == 0 => Err("division by zero".to_string()),
+            Modulo => checked(a.checked_rem(*b)),
+            And | Or => unreachable!("logical operators are short-circuited in Runtime::evaluate"),
             Equal => Ok(Value::Boolean(a == b)),
             NotEqual => Ok(Value::Boolean(a != b)),
             Less => Ok(Value::Boolean(a < b)),
@@ -62,6 +65,12 @@ pub(crate) fn evaluate_binary(left: Value, op: BinaryOp, right: Value) -> Result
     }
 
     match (&left, &right) {
+        (Value::Null, Value::Null) if matches!(op, Equal | NotEqual) => {
+            Ok(Value::Boolean(matches!(op, Equal)))
+        }
+        (Value::Null, _) | (_, Value::Null) if matches!(op, Equal | NotEqual) => {
+            Ok(Value::Boolean(matches!(op, NotEqual)))
+        }
         (Value::Boolean(a), Value::Boolean(b)) if matches!(op, Equal | NotEqual) => {
             Ok(Value::Boolean(if matches!(op, Equal) {
                 a == b
@@ -93,6 +102,11 @@ pub(crate) fn evaluate_binary(left: Value, op: BinaryOp, right: Value) -> Result
                 Multiply => finite_float(a * b),
                 Divide if b == 0.0 => Err("division by zero".to_string()),
                 Divide => finite_float(a / b),
+                Modulo if b == 0.0 => Err("division by zero".to_string()),
+                Modulo => finite_float(a % b),
+                And | Or => {
+                    unreachable!("logical operators are short-circuited in Runtime::evaluate")
+                }
                 Equal => Ok(Value::Boolean(a == b)),
                 NotEqual => Ok(Value::Boolean(a != b)),
                 Less => Ok(Value::Boolean(a < b)),
@@ -268,11 +282,12 @@ pub(crate) fn train_logistic_regression(
         .map(|label| if label == &classes[1] { 1.0 } else { 0.0 })
         .collect::<Vec<_>>();
     let mut weights = vec![0.0; feature_count];
+    let mut weight_gradient = vec![0.0; feature_count];
     let mut intercept = 0.0;
     let learning_rate = 0.1;
     let regularization = 0.01;
     for _ in 0..3_000 {
-        let mut weight_gradient = vec![0.0; feature_count];
+        weight_gradient.fill(0.0);
         let mut intercept_gradient = 0.0;
         for (row, target) in normalized.iter().zip(&targets) {
             let linear = weights
@@ -304,7 +319,7 @@ pub(crate) fn train_logistic_regression(
         if max_gradient < 1e-8 {
             break;
         }
-        for (weight, gradient) in weights.iter_mut().zip(weight_gradient) {
+        for (weight, gradient) in weights.iter_mut().zip(&weight_gradient) {
             *weight -= learning_rate * gradient;
         }
         intercept -= learning_rate * intercept_gradient;

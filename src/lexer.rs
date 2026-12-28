@@ -109,6 +109,12 @@ pub(crate) fn is_reserved_keyword(word: &str) -> bool {
     RESERVED_KEYWORDS.contains(&word)
 }
 
+fn is_unicode_identifier_part(ch: char) -> bool {
+    ch == '_' || ch.is_alphabetic() || ch.is_alphanumeric()
+        || ('\u{0300}'..='\u{036f}').contains(&ch)
+        || ('\u{0900}'..='\u{109f}').contains(&ch)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum TokenKind {
     Identifier(String),
@@ -116,6 +122,15 @@ pub(crate) enum TokenKind {
     Number(i64),
     Float(f64),
     Null,
+    Class,
+    Extends,
+    Implements,
+    Interface,
+    Private,
+    Public,
+    New,
+    This,
+    Super,
     Import,
     From,
     As,
@@ -136,6 +151,10 @@ pub(crate) enum TokenKind {
     Minus,
     Star,
     Slash,
+    Percent,
+    AndAnd,
+    OrOr,
+    Bang,
     Equal,
     EqualEqual,
     BangEqual,
@@ -151,6 +170,7 @@ pub(crate) enum TokenKind {
     RightBracket,
     Comma,
     Dot,
+    Colon,
     Semicolon,
     Eof,
 }
@@ -224,6 +244,15 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
                 '-' => Some(TokenKind::Minus),
                 '*' => Some(TokenKind::Star),
                 '/' => Some(TokenKind::Slash),
+                '%' => Some(TokenKind::Percent),
+                '&' if chars.get(i + 1) == Some(&'&') => {
+                    i += 1;
+                    Some(TokenKind::AndAnd)
+                }
+                '|' if chars.get(i + 1) == Some(&'|') => {
+                    i += 1;
+                    Some(TokenKind::OrOr)
+                }
                 '(' => Some(TokenKind::LeftParen),
                 ')' => Some(TokenKind::RightParen),
                 '{' => Some(TokenKind::LeftBrace),
@@ -232,6 +261,7 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
                 ']' => Some(TokenKind::RightBracket),
                 ',' => Some(TokenKind::Comma),
                 '.' => Some(TokenKind::Dot),
+                ':' => Some(TokenKind::Colon),
                 ';' => Some(TokenKind::Semicolon),
                 '=' if chars.get(i + 1) == Some(&'=') => {
                     i += 1;
@@ -242,6 +272,7 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
                     i += 1;
                     Some(TokenKind::BangEqual)
                 }
+                '!' => Some(TokenKind::Bang),
                 '<' if chars.get(i + 1) == Some(&'=') => {
                     i += 1;
                     Some(TokenKind::LessEqual)
@@ -270,14 +301,31 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
                 while i < chars.len() && chars[i].is_ascii_digit() {
                     i += 1;
                 }
+                let mut is_float = false;
                 if chars.get(i) == Some(&'.')
                     && chars.get(i + 1).is_some_and(|next| next.is_ascii_digit())
                 {
+                    is_float = true;
                     i += 1;
                     while i < chars.len() && chars[i].is_ascii_digit() {
                         i += 1;
                     }
-                    let text: String = chars[start..i].iter().collect();
+                }
+                if matches!(chars.get(i), Some('e' | 'E')) {
+                    let mut exp = i + 1;
+                    if matches!(chars.get(exp), Some('+' | '-')) {
+                        exp += 1;
+                    }
+                    if chars.get(exp).is_some_and(|next| next.is_ascii_digit()) {
+                        is_float = true;
+                        i = exp + 1;
+                        while i < chars.len() && chars[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                    }
+                }
+                let text: String = chars[start..i].iter().collect();
+                if is_float {
                     let number = text.parse::<f64>().map_err(|_| {
                         format!("line {line_number}, column {column}: invalid float")
                     })?;
@@ -291,24 +339,23 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
                         line: line_number,
                         column,
                     });
-                    continue;
+                } else {
+                    let number = text.parse::<i64>().map_err(|_| {
+                        format!("line {line_number}, column {column}: integer is out of range")
+                    })?;
+                    tokens.push(Token {
+                        kind: TokenKind::Number(number),
+                        line: line_number,
+                        column,
+                    });
                 }
-                let text: String = chars[start..i].iter().collect();
-                let number = text.parse::<i64>().map_err(|_| {
-                    format!("line {line_number}, column {column}: integer is out of range")
-                })?;
-                tokens.push(Token {
-                    kind: TokenKind::Number(number),
-                    line: line_number,
-                    column,
-                });
                 continue;
             }
 
-            if ch == '_' || ch.is_alphabetic() {
+            if is_unicode_identifier_part(ch) {
                 let start = i;
                 i += 1;
-                while i < chars.len() && (chars[i] == '_' || chars[i].is_alphanumeric()) {
+                while i < chars.len() && is_unicode_identifier_part(chars[i]) {
                     i += 1;
                 }
                 let mut name: String = chars[start..i].iter().collect();
@@ -323,26 +370,13 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
                     name.push_str("-sealed");
                     i += 7;
                 }
-                let kind = match name.as_str() {
-                    "import" => TokenKind::Import,
-                    "from" => TokenKind::From,
-                    "as" => TokenKind::As,
-                    "def" => TokenKind::Def,
-                    "return" => TokenKind::Return,
-                    "if" => TokenKind::If,
-                    "else" => TokenKind::Else,
-                    "for" => TokenKind::For,
-                    "break" => TokenKind::Break,
-                    "continue" => TokenKind::Continue,
-                    "let" => TokenKind::Let,
-                    "while" => TokenKind::While,
-                    "print" => TokenKind::Print,
-                    "true" => TokenKind::True,
-                    "false" => TokenKind::False,
-                    "null" => TokenKind::Null,
-                    _ if is_reserved_keyword(&name) => TokenKind::ReservedKeyword(name),
-                    _ => TokenKind::Identifier(name),
-                };
+                let kind = crate::aliases::resolve_keyword(&name).unwrap_or_else(|| {
+                    if is_reserved_keyword(&name) {
+                        TokenKind::ReservedKeyword(name)
+                    } else {
+                        TokenKind::Identifier(name)
+                    }
+                });
                 tokens.push(Token {
                     kind,
                     line: line_number,

@@ -1,6 +1,22 @@
 use crate::{is_reserved_keyword, lex, run, run_file, TokenKind, RESERVED_KEYWORDS};
 
 #[test]
+fn supports_modulo_logical_operators_short_circuit_and_scientific_notation() {
+    let source = r#"
+        print(10 % 3);
+        print(5.5 % 2.0);
+        print(!false && (1 < 2));
+        print(false && (1 / 0 == 0));
+        print(true || (1 / 0 == 0));
+        print(1e-2 + 2.5E2);
+    "#;
+    assert_eq!(
+        run(source).unwrap(),
+        "1\n1.5\ntrue\nfalse\ntrue\n250.01\n"
+    );
+}
+
+#[test]
 fn runs_braced_while_loop_with_semicolons() {
     let source =
         "let count = 0;\nwhile (count < 3) {\n    print(count);\n    count = count + 1;\n}\n";
@@ -114,6 +130,57 @@ fn rejects_loop_control_outside_loops() {
 }
 
 #[test]
+fn runs_hindi_import_and_numpy_aliases() {
+    assert_eq!(
+        run(r#"आयातय संख्याजाल नाम एनपी;
+शून्य मुख्य() {
+    मान = एनपी.सरणि([1, 2, 3]);
+    दर्शय(एनपी.योग(मान));
+}"#)
+        .unwrap(),
+        "6\n"
+    );
+}
+
+#[test]
+fn runs_c_and_hindi_entry_functions() {
+    assert_eq!(
+        run(r#"int main() { print("कार्यक्रम"); return 0; }"#).unwrap(),
+        "कार्यक्रम\n"
+    );
+    assert_eq!(
+        run(r#"void main() { print("खेल"); }"#).unwrap(),
+        "खेल\n"
+    );
+    assert_eq!(
+        run(r#"पूर्णांक मुख्य() { दर्शय("मुख्य"); प्रत्यर्पय 0; }"#).unwrap(),
+        "मुख्य\n"
+    );
+    assert_eq!(
+        run(r#"main() { print("plain"); }"#).unwrap(),
+        "plain\n"
+    );
+}
+
+#[test]
+fn runs_hindi_sanskrit_keyword_aliases() {
+    let output = run(
+        r#"परिवर्त्य गणना = 0;
+यावत् (गणना < 3) {
+    दर्शय(गणना);
+    गणना = गणना + 1;
+}
+फलनम् योग(पूर्णांक क, पूर्णांक ख) {
+    प्रत्यर्पय क + ख;
+}
+परिवर्त्य उत्तर = योग(10, 20);
+दर्शय("योग:", उत्तर);"#,
+    )
+    .unwrap();
+    assert_eq!(output, "0\n1\n2\nयोग: 30\n");
+}
+
+#[test]
 fn lexer_recognizes_c_and_java_keywords() {
     for word in RESERVED_KEYWORDS {
         assert!(is_reserved_keyword(word));
@@ -129,6 +196,15 @@ fn lexer_recognizes_c_and_java_keywords() {
             "while" => TokenKind::While,
             "true" => TokenKind::True,
             "false" => TokenKind::False,
+            "class" => TokenKind::Class,
+            "extends" => TokenKind::Extends,
+            "implements" => TokenKind::Implements,
+            "interface" => TokenKind::Interface,
+            "private" => TokenKind::Private,
+            "public" => TokenKind::Public,
+            "new" => TokenKind::New,
+            "this" => TokenKind::This,
+            "super" => TokenKind::Super,
             _ => TokenKind::ReservedKeyword((*word).to_string()),
         };
         assert_eq!(token.kind, expected, "keyword not recognized: {word}");
@@ -149,9 +225,195 @@ fn reports_recognized_but_unimplemented_keywords() {
     assert!(run("int count = 0;")
         .unwrap_err()
         .contains("keyword 'int' is recognized but not implemented yet"));
-    assert!(run("print(null);")
+}
+
+#[test]
+fn supports_null_literal_and_equality() {
+    let source = r#"
+        x = null;
+        print(x);
+        print(x == null);
+        print(x != 1);
+    "#;
+    assert_eq!(run(source).unwrap(), "null\ntrue\ntrue\n");
+}
+
+#[test]
+fn respects_configurable_step_limit() {
+    let config = crate::RuntimeConfig {
+        max_steps: 2,
+        ..crate::RuntimeConfig::default()
+    };
+    assert!(crate::run_source("a = 1; b = 2; c = 3;", &config)
         .unwrap_err()
-        .contains("null literal is recognized but not implemented yet"));
+        .contains("2-statement limit"));
+}
+
+#[test]
+fn runs_functions_in_parallel_threads() {
+    let source = r#"
+        import thread;
+        def task_a() { return 10 + 5; }
+        def task_b() { return 20 * 2; }
+        results = thread.parallel(["task_a", "task_b"]);
+        print(results);
+    "#;
+    assert_eq!(run(source).unwrap(), "[15, 40]\n");
+}
+
+#[test]
+fn runs_neural_network_and_env_packages() {
+    let source = r#"
+        import nn;
+        import env;
+        print(nn.relu(-3.0));
+        print(nn.dense([1.0, 2.0], [[2.0, 3.0]], [1.0]));
+        model = nn.train_perceptron([[0, 0], [0, 1], [1, 0], [1, 1]], [0, 0, 0, 1], 20, 0.1);
+        print(nn.mlp_predict([1, 1], [[[1, 1]]], [[0]]));
+        env.set("MAYA_TEST_KEY", "ok");
+        print(env.get("MAYA_TEST_KEY"));
+    "#;
+    let config = crate::RuntimeConfig {
+        allow_interop: true,
+        ..crate::RuntimeConfig::default()
+    };
+    let out = crate::run_source(source, &config).unwrap();
+    assert!(out.starts_with("0\n[8]\n["));
+    assert!(out.ends_with("ok\n"));
+}
+
+#[test]
+fn blocks_external_interop_in_sandbox_and_checks_explicit_types() {
+    assert!(run(r#"import python; print(python.eval("1"));"#)
+        .unwrap_err()
+        .contains("disabled in sandbox mode"));
+    assert!(run(r#"import env; env.set("X", "1");"#)
+        .unwrap_err()
+        .contains("disabled in sandbox mode"));
+    let typed = r#"
+        def greet(string name) { return name; }
+        def first(list items) { return items[0]; }
+        def echo(any v) { return v; }
+        print(greet("MAYA"), first([9, 8]), echo(true));
+    "#;
+    assert_eq!(run(typed).unwrap(), "MAYA 9 true\n");
+    assert!(run(r#"def greet(string name) { return name; } print(greet(1));"#)
+        .unwrap_err()
+        .contains("wrong type"));
+}
+
+#[test]
+fn supports_typescript_annotations_and_oop_classes() {
+    let source = r#"
+        def add(a: int, b: int): int {
+            return a + b;
+        }
+        class Person {
+            def init(name: string, age: int) {
+                this.name = name;
+                this.age = age;
+            }
+            def label(): string {
+                return this.name;
+            }
+        }
+        p = new Person("Vidhu", 20);
+        print(add(3, 4), p.name, p.age, p.label());
+    "#;
+    assert_eq!(run(source).unwrap(), "7 Vidhu 20 Vidhu\n");
+}
+
+#[test]
+fn supports_inheritance_access_modifiers_and_interfaces() {
+    let source = r#"
+        interface Named {
+            def label(): string;
+        }
+        class Person implements Named {
+            def init(name: string) {
+                this.name = name;
+            }
+            private def secret(): string {
+                return "ok";
+            }
+            public def label(): string {
+                return this.secret();
+            }
+        }
+        class Student extends Person {
+            def role(): string { return "student"; }
+        }
+        s = new Student("Vidhu");
+        print(s.name, s.label(), s.role());
+    "#;
+    assert_eq!(run(source).unwrap(), "Vidhu ok student\n");
+    assert!(run(
+        r#"
+        class Secret {
+            private def hidden(): int { return 1; }
+        }
+        x = new Secret();
+        print(x.hidden());
+        "#
+    )
+    .unwrap_err()
+    .contains("is private"));
+    assert!(run(
+        r#"
+        interface I { def run(); }
+        class Broken implements I {}
+        "#
+    )
+    .unwrap_err()
+    .contains("must implement method 'run'"));
+}
+
+#[test]
+fn supports_super_calls_and_private_fields() {
+    let source = r#"
+        class Base {
+            private pin;
+            def init(p: int) { this.pin = p; }
+            def get_pin(): int { return this.pin; }
+        }
+        class Child extends Base {
+            def init(p: int) { super.init(p); }
+            def read(): int { return super.get_pin(); }
+        }
+        c = new Child(42);
+        print(c.read());
+    "#;
+    assert_eq!(run(source).unwrap(), "42\n");
+    assert!(run(
+        r#"
+        class Box {
+            private secret;
+            def init(v: int) { this.secret = v; }
+        }
+        b = new Box(9);
+        print(b.secret);
+        "#
+    )
+    .unwrap_err()
+    .contains("is private"));
+}
+
+#[test]
+fn compiles_and_executes_bytecode_on_vm() {
+    let source = r#"
+        def double(n: int): int { return n * 2; }
+        total = 0;
+        for (i = 0; i < 5; i = i + 1) {
+            if (i == 2) { continue; }
+            total = total + i;
+        }
+        print(1 + 2, double(total));
+    "#;
+    let chunk = crate::compile_source(source).unwrap();
+    assert!(chunk.disassemble().contains("Push(Integer(3))"));
+    assert!(chunk.disassemble().contains("fn double(n):"));
+    let out = crate::run_vm(source, &crate::RuntimeConfig::default()).unwrap();
+    assert_eq!(out, "3 16\n");
 }
 
 #[test]

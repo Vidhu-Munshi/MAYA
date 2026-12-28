@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as FmtWrite;
+use std::sync::Arc;
 
 use crate::native::{
     call_native_module, class_labels, classification_accuracy, evaluate_binary, finite_float,
@@ -7,44 +8,122 @@ use crate::native::{
     numeric_list, numeric_matrix, predict_row, train_gaussian_nb, train_logistic_regression,
     truthy,
 };
-use crate::parser::{Expr, Function, Stmt, ValueType};
+use crate::parser::{BinaryOp, ClassDecl, Expr, Function, Stmt, ValueType};
 use crate::value::{
     ControlFlow, GaussianNbModel, KnnClassifierState, KnnTrainingData, LinearModel, LogisticModel,
     Value, Variables,
 };
 
-const MAX_STEPS: usize = 100_000;
+fn value_matches_type(value: &Value, expected: ValueType) -> bool {
+    match expected {
+        ValueType::Integer => matches!(value, Value::Integer(_)),
+        ValueType::Float => matches!(value, Value::Integer(_) | Value::Float(_)),
+        ValueType::Boolean => matches!(value, Value::Boolean(_)),
+        ValueType::String => matches!(value, Value::String(_)),
+        ValueType::List => matches!(value, Value::List(_)),
+        ValueType::Any => true,
+    }
+}
 
-const MAX_CALL_DEPTH: usize = 64;
-pub(crate) const MAX_IMPORTED_MODULES: usize = 256;
+pub struct RuntimeConfig {
+    pub max_steps: usize,
+    pub max_call_depth: usize,
+    pub max_imported_modules: usize,
+    pub allow_interop: bool,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            max_steps: 100_000,
+            max_call_depth: 64,
+            max_imported_modules: 256,
+            allow_interop: false,
+        }
+    }
+}
+
+impl RuntimeConfig {
+    pub fn unrestricted() -> Self {
+        Self {
+            max_steps: usize::MAX,
+            max_call_depth: 1024,
+            max_imported_modules: usize::MAX,
+            allow_interop: true,
+        }
+    }
+}
 
 pub(crate) struct Runtime {
-    functions: HashMap<String, Function>,
+    functions: HashMap<String, Arc<Function>>,
+    classes: HashMap<String, Arc<ClassDecl>>,
     modules: HashSet<String>,
     aliases: HashMap<String, String>,
     imported_symbols: HashMap<String, String>,
     module_stack: Vec<Option<String>>,
+    current_class: Option<String>,
     pub(crate) output: String,
     steps_left: usize,
+    max_steps: usize,
+    max_call_depth: usize,
+    allow_interop: bool,
     call_depth: usize,
 }
 
 impl Runtime {
     pub(crate) fn new(
         functions: HashMap<String, Function>,
+        classes: HashMap<String, ClassDecl>,
         modules: HashSet<String>,
         aliases: HashMap<String, String>,
         imported_symbols: HashMap<String, String>,
+        config: &RuntimeConfig,
     ) -> Self {
         Self {
-            functions,
+            functions: functions
+                .into_iter()
+                .map(|(name, function)| (name, Arc::new(function)))
+                .collect(),
+            classes: classes
+                .into_iter()
+                .map(|(name, class_decl)| (name, Arc::new(class_decl)))
+                .collect(),
             modules,
             aliases,
             imported_symbols,
             module_stack: Vec::new(),
+            current_class: None,
             output: String::new(),
-            steps_left: MAX_STEPS,
+            steps_left: config.max_steps,
+            max_steps: config.max_steps,
+            max_call_depth: config.max_call_depth,
+            allow_interop: config.allow_interop,
             call_depth: 0,
+        }
+    }
+
+    pub(crate) fn execute_entry(
+        &mut self,
+        name: &str,
+        variables: &mut Variables,
+    ) -> Result<(), String> {
+        let function = self
+            .functions
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("undefined entry function '{name}'"))?;
+        if !function.parameters.is_empty() {
+            return Err(format!("entry function '{name}' cannot accept parameters"));
+        }
+        variables.push_scope();
+        let result = self.execute_statements(&function.body, variables);
+        variables.pop_scope();
+        match result? {
+            Some(ControlFlow::Break) => Err("'break' cannot escape the entry function".to_string()),
+            Some(ControlFlow::Continue) => {
+                Err("'continue' cannot escape the entry function".to_string())
+            }
+            Some(ControlFlow::Return(_)) | None => Ok(()),
         }
     }
 
@@ -56,7 +135,8 @@ impl Runtime {
         for statement in statements {
             if self.steps_left == 0 {
                 return Err(format!(
-                    "execution stopped after reaching the {MAX_STEPS}-statement limit"
+                    "execution stopped after reaching the {}-statement limit",
+                    self.max_steps
                 ));
             }
             self.steps_left -= 1;
@@ -69,6 +149,17 @@ impl Runtime {
                 Stmt::Assign(name, expr) => {
                     let value = self.evaluate(expr, variables)?;
                     variables.assign(name, value);
+                }
+                Stmt::AssignMember(target, field, expr) => {
+                    let value = self.evaluate(expr, variables)?;
+                    let Some(Value::Object { class_name, mut fields }) = variables.get(target).cloned() else {
+                        return Err(format!("'{target}' is not an object"));
+                    };
+                    if target != "this" && self.is_private_field(&class_name, field) {
+                        return Err(format!("field '{class_name}.{field}' is private"));
+                    }
+                    fields.insert(field.clone(), value);
+                    variables.assign(target, Value::Object { class_name, fields });
                 }
                 Stmt::Print(expressions) => {
                     for (index, expression) in expressions.iter().enumerate() {
@@ -127,7 +218,8 @@ impl Runtime {
                         while truthy(self.evaluate(condition, variables)?)? {
                             if self.steps_left == 0 {
                                 return Err(format!(
-                                    "execution stopped after reaching the {MAX_STEPS}-statement limit"
+                                    "execution stopped after reaching the {}-statement limit",
+                                    self.max_steps
                                 ));
                             }
                             self.steps_left -= 1;
@@ -163,6 +255,7 @@ impl Runtime {
 
     fn evaluate(&mut self, expr: &Expr, variables: &mut Variables) -> Result<Value, String> {
         match expr {
+            Expr::Null => Ok(Value::Null),
             Expr::Integer(value) => Ok(Value::Integer(*value)),
             Expr::Float(value) => Ok(Value::Float(*value)),
             Expr::Boolean(value) => Ok(Value::Boolean(*value)),
@@ -175,22 +268,15 @@ impl Runtime {
             Expr::CallMember(receiver, member, arguments) => {
                 if let Expr::Variable(name) = receiver.as_ref() {
                     if let Some(module) = self.aliases.get(name).cloned() {
-                        if !matches!(
-                            module.as_str(),
-                            "math"
-                                | "ml"
-                                | "numpy"
-                                | "sklearn.linear_model"
-                                | "sklearn.neighbors"
-                                | "sklearn.naive_bayes"
-                        ) {
+                        if !crate::interop::is_builtin_module(&module) {
                             return self.call(&format!("{module}.{member}"), arguments, variables);
                         }
                         let values = arguments
                             .iter()
                             .map(|argument| self.evaluate(argument, variables))
                             .collect::<Result<Vec<_>, _>>()?;
-                        return call_native_module(&module, member, &values);
+                        let native_member = crate::aliases::resolve_native_member(member);
+                        return self.call_builtin_module(&module, native_member, &values);
                     }
                     if !variables.contains_key(name) {
                         return Err(format!("undefined module or variable '{name}'"));
@@ -206,8 +292,19 @@ impl Runtime {
                 self.call_estimator_method(name, member, arguments, variables)
             }
             Expr::Member(receiver, member) => {
+                let is_this = matches!(receiver.as_ref(), Expr::Variable(n) if n == "this");
                 let receiver = self.evaluate(receiver, variables)?;
-                match (receiver, member.as_str()) {
+                if let Value::Object { ref class_name, ref fields } = receiver {
+                    if !is_this && self.is_private_field(class_name, member) {
+                        return Err(format!("field '{class_name}.{member}' is private"));
+                    }
+                    return fields
+                        .get(member)
+                        .cloned()
+                        .ok_or_else(|| format!("object '{class_name}' has no field '{member}'"));
+                }
+                let member_alias = crate::aliases::resolve_attribute(member);
+                match (receiver, member_alias) {
                     (Value::RegressionEstimator(Some(model)), "coef_") => Ok(Value::List(
                         model.coefficients.into_iter().map(Value::Float).collect(),
                     )),
@@ -240,6 +337,53 @@ impl Runtime {
                     (_, _) => Err(format!("unknown model attribute '{member}'")),
                 }
             }
+            Expr::SuperCall(method, arguments) => {
+                let cur_class = self
+                    .current_class
+                    .clone()
+                    .ok_or_else(|| "'super' can only be used inside a class method".to_string())?;
+                let parent = self
+                    .classes
+                    .get(&cur_class)
+                    .and_then(|c| c.parent.clone())
+                    .ok_or_else(|| format!("class '{cur_class}' has no parent class for 'super'"))?;
+                let method_fn = self
+                    .find_class_method(&parent, method)
+                    .ok_or_else(|| format!("parent class '{parent}' has no method '{method}'"))?;
+                let receiver = variables
+                    .get("this")
+                    .cloned()
+                    .ok_or_else(|| "'super' requires an active 'this' object".to_string())?;
+                let values = arguments
+                    .iter()
+                    .map(|argument| self.evaluate(argument, variables))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let (return_val, updated_this) =
+                    self.invoke_method(&parent, &method_fn, receiver, values, variables, method == "init")?;
+                variables.assign("this", updated_this);
+                Ok(return_val)
+            }
+            Expr::New(class_name, arguments) => {
+                if !self.classes.contains_key(class_name) {
+                    return Err(format!("undefined class '{class_name}'"));
+                }
+                let values = arguments
+                    .iter()
+                    .map(|argument| self.evaluate(argument, variables))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut obj = Value::Object {
+                    class_name: class_name.clone(),
+                    fields: HashMap::new(),
+                };
+                if let Some(init) = self.find_class_method(class_name, "init") {
+                    let (_, updated) =
+                        self.invoke_method(class_name, &init, obj, values, variables, true)?;
+                    obj = updated;
+                } else if !values.is_empty() {
+                    return Err(format!("class '{class_name}' has no init constructor"));
+                }
+                Ok(obj)
+            }
             Expr::Index(value, index) => {
                 let value = self.evaluate(value, variables)?;
                 let index = self.evaluate(index, variables)?;
@@ -269,6 +413,21 @@ impl Runtime {
                 Value::Float(value) => finite_float(-value),
                 _ => Err("unary '-' requires a number".to_string()),
             },
+            Expr::UnaryNot(expr) => Ok(Value::Boolean(!truthy(self.evaluate(expr, variables)?)?)),
+            Expr::Binary(left, BinaryOp::And, right) => {
+                if !truthy(self.evaluate(left, variables)?)? {
+                    Ok(Value::Boolean(false))
+                } else {
+                    Ok(Value::Boolean(truthy(self.evaluate(right, variables)?)?))
+                }
+            }
+            Expr::Binary(left, BinaryOp::Or, right) => {
+                if truthy(self.evaluate(left, variables)?)? {
+                    Ok(Value::Boolean(true))
+                } else {
+                    Ok(Value::Boolean(truthy(self.evaluate(right, variables)?)?))
+                }
+            }
             Expr::Binary(left, op, right) => {
                 let left = self.evaluate(left, variables)?;
                 let right = self.evaluate(right, variables)?;
@@ -283,9 +442,10 @@ impl Runtime {
         arguments: &[Expr],
         caller_variables: &mut Variables,
     ) -> Result<Value, String> {
-        if self.call_depth >= MAX_CALL_DEPTH {
+        if self.call_depth >= self.max_call_depth {
             return Err(format!(
-                "maximum function call depth ({MAX_CALL_DEPTH}) exceeded"
+                "maximum function call depth ({}) exceeded",
+                self.max_call_depth
             ));
         }
         let values = arguments
@@ -323,16 +483,10 @@ impl Runtime {
             if !self.modules.contains(module) {
                 return Err(format!("module '{prefix}' has not been imported"));
             }
-            if matches!(
-                module,
-                "math"
-                    | "ml"
-                    | "numpy"
-                    | "sklearn.linear_model"
-                    | "sklearn.neighbors"
-                    | "sklearn.naive_bayes"
-            ) {
-                return call_native_module(module, member, &values);
+            if crate::interop::is_builtin_module(module) {
+                let module = module.to_string();
+                let native_member = crate::aliases::resolve_native_member(member);
+                return self.call_builtin_module(&module, native_member, &values);
             }
             format!("{module}.{member}")
         } else {
@@ -363,17 +517,12 @@ impl Runtime {
             ));
         }
         for ((parameter, expected), value) in function.parameters.iter().zip(&values) {
-            let matches = match expected {
-                ValueType::Integer => matches!(value, Value::Integer(_)),
-                ValueType::Float => matches!(value, Value::Integer(_) | Value::Float(_)),
-                ValueType::Boolean => matches!(value, Value::Boolean(_)),
-            };
-            if !matches {
+            if !value_matches_type(value, *expected) {
                 return Err(format!("argument for '{parameter}' has the wrong type"));
             }
         }
         let mut local_variables = Variables::new();
-        local_variables.replace_global_values(caller_variables.global_values());
+        local_variables.replace_global_values(caller_variables.take_global_values());
         local_variables.push_scope();
         for ((name, _), value) in function.parameters.iter().zip(values) {
             local_variables.declare(name, value);
@@ -381,17 +530,206 @@ impl Runtime {
         self.call_depth += 1;
         self.module_stack.push(function.module.clone());
         let result = self.execute_statements(&function.body, &mut local_variables);
-        caller_variables.replace_global_values(local_variables.global_values());
+        caller_variables.replace_global_values(local_variables.take_global_values());
         self.module_stack.pop();
         self.call_depth -= 1;
         match result? {
-            Some(ControlFlow::Return(value)) => Ok(value),
+            Some(ControlFlow::Return(value)) => {
+                if let Some(expected) = function.return_type {
+                    if !value_matches_type(&value, expected) {
+                        return Err(format!("function '{name}' returned the wrong type"));
+                    }
+                }
+                Ok(value)
+            }
             Some(ControlFlow::Break) => Err("'break' cannot escape a function".to_string()),
             Some(ControlFlow::Continue) => Err("'continue' cannot escape a function".to_string()),
             None => Err(format!(
                 "function '{name}' finished without returning a value"
             )),
         }
+    }
+
+    fn call_builtin_module(
+        &mut self,
+        module: &str,
+        member: &str,
+        values: &[Value],
+    ) -> Result<Value, String> {
+        match module {
+            "nn" | "maya.nn" => crate::nn::call_nn(member, values),
+            "env" | "maya.env" => {
+                if member == "set" && !self.allow_interop {
+                    return Err("env.set is disabled in sandbox mode (pass --allow-interop or --unrestricted)".to_string());
+                }
+                crate::interop::call_env(member, values)
+            }
+            "thread" | "maya.thread" => self.call_thread(member, values),
+            "python" | "maya.python" | "java" | "maya.java" | "gui" | "maya.gui"
+                if !self.allow_interop =>
+            {
+                Err(format!(
+                    "'{module}.{member}' is disabled in sandbox mode (pass --allow-interop or --unrestricted)"
+                ))
+            }
+            "python" | "maya.python" => crate::interop::call_python(member, values),
+            "java" | "maya.java" => crate::interop::call_java(member, values),
+            "gui" | "maya.gui" => crate::interop::call_gui(member, values),
+            _ => call_native_module(module, member, values),
+        }
+    }
+
+    fn call_thread(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        match (name, args) {
+            ("parallel", [Value::List(fn_names)]) => {
+                let names = fn_names
+                    .iter()
+                    .map(|v| match v {
+                        Value::String(s) => Ok(s.clone()),
+                        _ => Err("thread.parallel expects a list of function name strings".to_string()),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let outputs = std::thread::scope(|scope| {
+                    let handles: Vec<_> = names
+                        .into_iter()
+                        .map(|fn_name| {
+                            let functions = self.functions.clone();
+                            let classes = self.classes.clone();
+                            let modules = self.modules.clone();
+                            let aliases = self.aliases.clone();
+                            let imported_symbols = self.imported_symbols.clone();
+                            let max_steps = self.max_steps;
+                            let max_call_depth = self.max_call_depth;
+                            let allow_interop = self.allow_interop;
+                            scope.spawn(move || -> Result<(Value, String), String> {
+                                let mut worker = Runtime {
+                                    functions,
+                                    classes,
+                                    modules,
+                                    aliases,
+                                    imported_symbols,
+                                    module_stack: Vec::new(),
+                                    current_class: None,
+                                    output: String::new(),
+                                    steps_left: max_steps,
+                                    max_steps,
+                                    max_call_depth,
+                                    allow_interop,
+                                    call_depth: 0,
+                                };
+                                let mut vars = Variables::new();
+                                let value = worker.call(&fn_name, &[], &mut vars)?;
+                                Ok((value, worker.output))
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|handle| {
+                            handle
+                                .join()
+                                .map_err(|_| "worker thread panicked".to_string())?
+                        })
+                        .collect::<Result<Vec<_>, String>>()
+                })?;
+                let mut results = Vec::with_capacity(outputs.len());
+                for (value, worker_out) in outputs {
+                    self.output.push_str(&worker_out);
+                    results.push(value);
+                }
+                Ok(Value::List(results))
+            }
+            ("parallel", _) => {
+                Err("thread.parallel expects one list of function name strings".to_string())
+            }
+            _ => Err(format!("unknown native function 'thread.{name}'")),
+        }
+    }
+
+    fn is_private_field(&self, class_name: &str, field: &str) -> bool {
+        let mut current = Some(class_name);
+        while let Some(name) = current {
+            let Some(decl) = self.classes.get(name) else {
+                break;
+            };
+            if decl.private_fields.contains(field) {
+                return true;
+            }
+            current = decl.parent.as_deref();
+        }
+        false
+    }
+
+    fn find_class_method(&self, class_name: &str, method: &str) -> Option<Function> {
+        let mut current = Some(class_name);
+        while let Some(name) = current {
+            let decl = self.classes.get(name)?;
+            if let Some(m) = decl.methods.get(method) {
+                return Some(m.clone());
+            }
+            current = decl.parent.as_deref();
+        }
+        None
+    }
+
+    fn invoke_method(
+        &mut self,
+        owner_class: &str,
+        method: &Function,
+        receiver: Value,
+        values: Vec<Value>,
+        caller_variables: &mut Variables,
+        allow_implicit_return: bool,
+    ) -> Result<(Value, Value), String> {
+        if self.call_depth >= self.max_call_depth {
+            return Err(format!(
+                "maximum function call depth ({}) exceeded",
+                self.max_call_depth
+            ));
+        }
+        if values.len() != method.parameters.len() {
+            return Err(format!(
+                "method expects {} argument(s), got {}",
+                method.parameters.len(),
+                values.len()
+            ));
+        }
+        for ((parameter, expected), value) in method.parameters.iter().zip(&values) {
+            if !value_matches_type(value, *expected) {
+                return Err(format!("argument for '{parameter}' has the wrong type"));
+            }
+        }
+        let mut local_variables = Variables::new();
+        local_variables.replace_global_values(caller_variables.take_global_values());
+        local_variables.push_scope();
+        local_variables.declare("this", receiver);
+        for ((name, _), value) in method.parameters.iter().zip(values) {
+            local_variables.declare(name, value);
+        }
+        self.call_depth += 1;
+        let prev_class = self.current_class.replace(owner_class.to_string());
+        let result = self.execute_statements(&method.body, &mut local_variables);
+        self.current_class = prev_class;
+        let updated_this = local_variables.get("this").cloned().unwrap_or(Value::Null);
+        caller_variables.replace_global_values(local_variables.take_global_values());
+        self.call_depth -= 1;
+        let return_val = match result? {
+            Some(ControlFlow::Return(value)) => {
+                if let Some(expected) = method.return_type {
+                    if !value_matches_type(&value, expected) {
+                        return Err("method returned the wrong type".to_string());
+                    }
+                }
+                value
+            }
+            Some(ControlFlow::Break) => return Err("'break' cannot escape a method".to_string()),
+            Some(ControlFlow::Continue) => {
+                return Err("'continue' cannot escape a method".to_string())
+            }
+            None if allow_implicit_return => Value::Null,
+            None => return Err("method finished without returning a value".to_string()),
+        };
+        Ok((return_val, updated_this))
     }
 
     fn call_estimator_method(
@@ -401,30 +739,44 @@ impl Runtime {
         arguments: Vec<Value>,
         variables: &mut Variables,
     ) -> Result<Value, String> {
+        let method_alias = crate::aliases::resolve_method(method);
         let current = variables
             .get(receiver_name)
             .cloned()
             .ok_or_else(|| format!("undefined variable '{receiver_name}'"))?;
         match current {
+            Value::Object { ref class_name, .. } => {
+                let class_name = class_name.clone();
+                let method_fn = self
+                    .find_class_method(&class_name, method)
+                    .ok_or_else(|| format!("class '{class_name}' has no method '{method}'"))?;
+                if method_fn.is_private && receiver_name != "this" {
+                    return Err(format!("method '{class_name}.{method}' is private"));
+                }
+                let (return_val, updated_this) =
+                    self.invoke_method(&class_name, &method_fn, current, arguments, variables, false)?;
+                variables.assign(receiver_name, updated_this);
+                Ok(return_val)
+            }
             Value::RegressionEstimator(fitted_model) => self.call_regression_method(
                 receiver_name,
-                method,
+                method_alias,
                 arguments,
                 variables,
                 fitted_model,
             ),
             Value::KnnClassifier(classifier) => self.call_knn_classifier_method(
                 receiver_name,
-                method,
+                method_alias,
                 arguments,
                 variables,
                 classifier,
             ),
             Value::LogisticEstimator(model) => {
-                self.call_logistic_method(receiver_name, method, arguments, variables, model)
+                self.call_logistic_method(receiver_name, method_alias, arguments, variables, model)
             }
             Value::GaussianNbEstimator(model) => {
-                self.call_gaussian_nb_method(receiver_name, method, arguments, variables, model)
+                self.call_gaussian_nb_method(receiver_name, method_alias, arguments, variables, model)
             }
             _ => Err(format!(
                 "'{receiver_name}' does not support method '{method}'"

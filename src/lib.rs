@@ -1,5 +1,9 @@
+mod aliases;
+pub mod compiler;
+mod interop;
 mod lexer;
 mod native;
+mod nn;
 mod parser;
 mod runtime;
 mod value;
@@ -10,7 +14,8 @@ use std::path::{Path, PathBuf};
 
 use lexer::lex;
 use parser::{Function, Parser, Program};
-use runtime::{Runtime, MAX_IMPORTED_MODULES};
+use runtime::Runtime;
+pub use runtime::RuntimeConfig;
 use value::{ControlFlow, Variables};
 
 #[cfg(test)]
@@ -19,25 +24,56 @@ pub(crate) use lexer::{is_reserved_keyword, TokenKind, RESERVED_KEYWORDS};
 #[cfg(test)]
 pub(crate) fn run(source: &str) -> Result<String, String> {
     let program = Parser::new(lex(source)?).parse()?;
-    execute_program(program, None)
+    execute_program(program, None, &RuntimeConfig::default())
+}
+
+pub fn compile_source(source: &str) -> Result<compiler::Chunk, String> {
+    let program = Parser::new(lex(source)?).parse()?;
+    compiler::compile(&program)
+}
+
+pub fn run_vm(source: &str, config: &RuntimeConfig) -> Result<String, String> {
+    let chunk = compile_source(source)?;
+    compiler::execute(&chunk, config.max_steps)
+}
+
+pub fn run_source(source: &str, config: &RuntimeConfig) -> Result<String, String> {
+    let program = Parser::new(lex(source)?).parse()?;
+    execute_program(program, None, config)
 }
 
 pub fn run_file(path: &Path, source: &str) -> Result<String, String> {
+    run_file_with_config(path, source, &RuntimeConfig::default())
+}
+
+pub fn run_file_with_config(
+    path: &Path,
+    source: &str,
+    config: &RuntimeConfig,
+) -> Result<String, String> {
     let program = Parser::new(lex(source)?).parse()?;
     let project_root = path
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .canonicalize()
         .map_err(|error| format!("cannot resolve project directory: {error}"))?;
-    execute_program(program, Some(&project_root))
+    execute_program(program, Some(&project_root), config)
 }
 
-fn execute_program(program: Program, project_root: Option<&Path>) -> Result<String, String> {
+fn execute_program(
+    program: Program,
+    project_root: Option<&Path>,
+    config: &RuntimeConfig,
+) -> Result<String, String> {
     let Program {
         imports,
         mut functions,
+        classes,
+        interfaces,
         statements,
+        entry_point,
     } = program;
+    validate_classes(&classes, &interfaces)?;
     for function in functions.values_mut() {
         function.module = None;
     }
@@ -51,13 +87,15 @@ fn execute_program(program: Program, project_root: Option<&Path>) -> Result<Stri
         load_module(
             &import.module,
             project_root,
+            config.max_imported_modules,
             &mut functions,
             &mut modules,
             &mut loaded_modules,
             &mut loading_modules,
         )?;
         if let Some(symbol) = import.symbol {
-            let imported = match (import.module.as_str(), symbol.as_str()) {
+            let normalized_symbol = aliases::resolve_symbol(symbol.as_str());
+            let imported = match (import.module.as_str(), normalized_symbol) {
                 ("sklearn.linear_model", "LinearRegression") => {
                     "sklearn.linear_model.LinearRegression"
                 }
@@ -89,8 +127,12 @@ fn execute_program(program: Program, project_root: Option<&Path>) -> Result<Stri
         }
     }
 
-    let mut runtime = Runtime::new(functions, modules, aliases, imported_symbols);
+    let mut runtime = Runtime::new(functions, classes, modules, aliases, imported_symbols, config);
     let mut variables = Variables::new();
+    if let Some(entry_point) = entry_point {
+        runtime.execute_entry(&entry_point, &mut variables)?;
+        return Ok(runtime.output);
+    }
     match runtime.execute_statements(&statements, &mut variables)? {
         Some(ControlFlow::Return(_)) => {
             return Err("return cannot be used outside a function".to_string())
@@ -104,23 +146,61 @@ fn execute_program(program: Program, project_root: Option<&Path>) -> Result<Stri
     Ok(runtime.output)
 }
 
+fn validate_classes(
+    classes: &HashMap<String, parser::ClassDecl>,
+    interfaces: &HashMap<String, parser::InterfaceDecl>,
+) -> Result<(), String> {
+    for (name, decl) in classes {
+        // Check inheritance chain exists and has no cycles.
+        let mut seen = HashSet::new();
+        seen.insert(name.as_str());
+        let mut cur = decl.parent.as_deref();
+        while let Some(parent) = cur {
+            if !seen.insert(parent) {
+                return Err(format!("cyclic inheritance involving class '{name}'"));
+            }
+            let parent_decl = classes
+                .get(parent)
+                .ok_or_else(|| format!("class '{name}' extends undefined class '{parent}'"))?;
+            cur = parent_decl.parent.as_deref();
+        }
+        // Check every implemented interface method exists on class or ancestor.
+        for iface_name in &decl.interfaces {
+            let iface = interfaces.get(iface_name).ok_or_else(|| {
+                format!("class '{name}' implements undefined interface '{iface_name}'")
+            })?;
+            for req in &iface.required_methods {
+                let mut found = false;
+                let mut check = Some(name.as_str());
+                while let Some(c) = check {
+                    let cd = &classes[c];
+                    if cd.methods.contains_key(req) {
+                        found = true;
+                        break;
+                    }
+                    check = cd.parent.as_deref();
+                }
+                if !found {
+                    return Err(format!(
+                        "class '{name}' must implement method '{req}' from interface '{iface_name}'"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn load_module(
     module: &str,
     project_root: Option<&Path>,
+    max_imported_modules: usize,
     functions: &mut HashMap<String, Function>,
     modules: &mut HashSet<String>,
     loaded_modules: &mut HashSet<String>,
     loading_modules: &mut HashSet<String>,
 ) -> Result<(), String> {
-    if matches!(
-        module,
-        "math"
-            | "ml"
-            | "numpy"
-            | "sklearn.linear_model"
-            | "sklearn.neighbors"
-            | "sklearn.naive_bayes"
-    ) {
+    if interop::is_builtin_module(module) {
         modules.insert(module.to_string());
         return Ok(());
     }
@@ -130,9 +210,9 @@ fn load_module(
     if loading_modules.contains(module) {
         return Err(format!("cyclic import detected for module '{module}'"));
     }
-    if loaded_modules.len() + loading_modules.len() >= MAX_IMPORTED_MODULES {
+    if loaded_modules.len() + loading_modules.len() >= max_imported_modules {
         return Err(format!(
-            "project exceeded the {MAX_IMPORTED_MODULES}-module import limit"
+            "project exceeded the {max_imported_modules}-module import limit"
         ));
     }
     let root = project_root.ok_or_else(|| {
@@ -163,6 +243,7 @@ fn load_module(
             load_module(
                 &dependency.module,
                 project_root,
+                max_imported_modules,
                 functions,
                 modules,
                 loaded_modules,

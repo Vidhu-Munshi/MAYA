@@ -35,16 +35,22 @@ pub(crate) struct GaussianNbModel {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
+    Null,
     Integer(i64),
     Float(f64),
     Boolean(bool),
     String(String),
     List(Vec<Value>),
+    Dict(HashMap<String, Value>),
     LinearModel(LinearModel),
     RegressionEstimator(Option<LinearModel>),
     KnnClassifier(KnnClassifierState),
     LogisticEstimator(Option<LogisticModel>),
     GaussianNbEstimator(Option<GaussianNbModel>),
+    Object {
+        class_name: String,
+        fields: HashMap<String, Value>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -68,13 +74,13 @@ impl Variables {
     }
 
     pub(crate) fn assign(&mut self, name: &str, value: Value) {
-        if let Some(scope) = self
+        if let Some(slot) = self
             .scopes
             .iter_mut()
             .rev()
-            .find(|scope| scope.contains_key(name))
+            .find_map(|scope| scope.get_mut(name))
         {
-            scope.insert(name.to_string(), value);
+            *slot = value;
         } else if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name.to_string(), value);
         }
@@ -96,8 +102,8 @@ impl Variables {
         }
     }
 
-    pub(crate) fn global_values(&self) -> HashMap<String, Value> {
-        self.scopes.first().cloned().unwrap_or_default()
+    pub(crate) fn take_global_values(&mut self) -> HashMap<String, Value> {
+        self.scopes.first_mut().map(std::mem::take).unwrap_or_default()
     }
 
     pub(crate) fn replace_global_values(&mut self, values: HashMap<String, Value>) {
@@ -117,6 +123,7 @@ pub(crate) enum ControlFlow {
 impl std::fmt::Display for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Value::Null => write!(f, "null"),
             Value::Integer(value) => write!(f, "{value}"),
             Value::Float(value) => write!(f, "{value}"),
             Value::Boolean(value) => write!(f, "{value}"),
@@ -130,6 +137,18 @@ impl std::fmt::Display for Value {
                     write!(f, "{value}")?;
                 }
                 write!(f, "]")
+            }
+            Value::Dict(map) => {
+                write!(f, "{{")?;
+                let mut entries: Vec<_> = map.iter().collect();
+                entries.sort_by_key(|(k, _)| *k);
+                for (index, (k, v)) in entries.into_iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{k}: {v}")?;
+                }
+                write!(f, "}}")
             }
             Value::LinearModel(model) => {
                 write!(
@@ -165,6 +184,7 @@ impl std::fmt::Display for Value {
                 write!(f, "GaussianNB(classes={})", model.classes.len())
             }
             Value::GaussianNbEstimator(None) => write!(f, "GaussianNB(untrained)"),
+            Value::Object { class_name, .. } => write!(f, "<{class_name} object>"),
         }
     }
 }
