@@ -229,11 +229,12 @@ pub fn run_source(source: &str, config: &RuntimeConfig) -> Result<String, String
 }
 
 pub fn run_source_with_output(source: &str, config: &RuntimeConfig) -> (String, Result<(), String>) {
+    let hindi_output = source.contains("दर्शय") || source.contains("छापय");
     let program = match lex(source).and_then(|t| Parser::new(t).parse()) {
         Ok(program) => program,
         Err(err) => return (String::new(), Err(err)),
     };
-    execute_program_with_output(program, None, config)
+    execute_program_with_output(program, None, config, hindi_output)
 }
 
 pub fn run_file(path: &Path, source: &str) -> Result<String, String> {
@@ -254,6 +255,7 @@ pub fn run_file_with_output(
     source: &str,
     config: &RuntimeConfig,
 ) -> (String, Result<(), String>) {
+    let hindi_output = source.contains("दर्शय") || source.contains("छापय");
     let program = match lex(source).and_then(|t| Parser::new(t).parse()) {
         Ok(program) => program,
         Err(err) => return (String::new(), Err(err)),
@@ -268,15 +270,16 @@ pub fn run_file_with_output(
         Ok(root) => root,
         Err(err) => return (String::new(), Err(err)),
     };
-    execute_program_with_output(program, Some(&project_root), config)
+    execute_program_with_output(program, Some(&project_root), config, hindi_output)
 }
 
 fn execute_program_with_output(
     program: Program,
     project_root: Option<&Path>,
     config: &RuntimeConfig,
+    hindi_output: bool,
 ) -> (String, Result<(), String>) {
-    match prepare_runtime(program, project_root, config) {
+    match prepare_runtime(program, project_root, config, hindi_output) {
         Err(err) => (String::new(), Err(err)),
         Ok((mut runtime, statements, entry_point)) => {
             // Use an 8 MB thread stack so deep recursion works in Windows debug builds.
@@ -317,6 +320,7 @@ fn prepare_runtime(
     program: Program,
     project_root: Option<&Path>,
     config: &RuntimeConfig,
+    hindi_output: bool,
 ) -> Result<(Runtime, Vec<parser::SpannedStmt>, Option<String>), String> {
     let Program {
         imports,
@@ -382,7 +386,8 @@ fn prepare_runtime(
     }
 
     validate_classes(&classes, &interfaces)?;
-    let runtime = Runtime::new(functions, classes, modules, aliases, imported_symbols, config);
+    let mut runtime = Runtime::new(functions, classes, modules, aliases, imported_symbols, config);
+    runtime.set_hindi_output(hindi_output);
     Ok((runtime, statements, entry_point))
 }
 

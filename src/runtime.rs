@@ -109,6 +109,7 @@ pub(crate) struct Runtime {
     imported_symbols: HashMap<String, String>,
     module_stack: Vec<Option<String>>,
     current_class: Option<String>,
+    hindi_output: bool,
     pub(crate) output: String,
     steps_left: Arc<AtomicUsize>,
     max_steps: usize,
@@ -144,6 +145,7 @@ impl Runtime {
             imported_symbols,
             module_stack: Vec::new(),
             current_class: None,
+            hindi_output: false,
             output: String::new(),
             steps_left: Arc::new(AtomicUsize::new(config.max_steps)),
             max_steps: config.max_steps,
@@ -155,6 +157,10 @@ impl Runtime {
             allow_interop: config.allow_interop,
             call_depth: 0,
         }
+    }
+
+    pub(crate) fn set_hindi_output(&mut self, enabled: bool) {
+        self.hindi_output = enabled;
     }
 
     pub(crate) fn reset_steps(&mut self) {
@@ -322,7 +328,18 @@ impl Runtime {
                             self.output.push(' ');
                         }
                         let value = self.evaluate(expression, variables)?;
-                        write!(self.output, "{value}").expect("writing to a String cannot fail");
+                        if self.hindi_output {
+                            match value {
+                                Value::Boolean(true) => self.output.push_str("सत्य"),
+                                Value::Boolean(false) => self.output.push_str("असत्य"),
+                                other => {
+                                    write!(self.output, "{other}")
+                                        .expect("writing to a String cannot fail");
+                                }
+                            }
+                        } else {
+                            write!(self.output, "{value}").expect("writing to a String cannot fail");
+                        }
                     }
                     self.output.push('\n');
                     Ok(None)
@@ -598,8 +615,9 @@ impl Runtime {
                     .iter()
                     .map(|argument| self.evaluate(argument, variables))
                     .collect::<Result<Vec<_>, _>>()?;
+                let is_init = matches!(method.as_str(), "init" | "आरंभ" | "आरम्भ");
                 let (return_val, updated_this) =
-                    self.invoke_method(&parent, &method_fn, receiver, values, variables, method == "init")?;
+                    self.invoke_method(&parent, &method_fn, receiver, values, variables, is_init)?;
                 variables.assign("this", updated_this);
                 Ok(return_val)
             }
@@ -615,7 +633,11 @@ impl Runtime {
                     class_name: class_name.clone(),
                     fields: ObjectFields::new(),
                 };
-                if let Some(init) = self.find_class_method(class_name, "init") {
+                if let Some(init) = self
+                    .find_class_method(class_name, "init")
+                    .or_else(|| self.find_class_method(class_name, "आरंभ"))
+                    .or_else(|| self.find_class_method(class_name, "आरम्भ"))
+                {
                     let (_, updated) =
                         self.invoke_method(class_name, &init, obj, values, variables, true)?;
                     obj = updated;
@@ -902,6 +924,7 @@ impl Runtime {
                             let active_threads = Arc::clone(&self.active_threads);
                             let thread_depth = self.thread_depth + 1;
                             let allow_interop = self.allow_interop;
+                            let hindi_output = self.hindi_output;
                             scope.spawn(move || -> (Result<Value, String>, String) {
                                 let mut worker = Runtime {
                                     functions,
@@ -911,6 +934,7 @@ impl Runtime {
                                     imported_symbols,
                                     module_stack: Vec::new(),
                                     current_class: None,
+                                    hindi_output,
                                     output: String::new(),
                                     steps_left,
                                     max_steps,

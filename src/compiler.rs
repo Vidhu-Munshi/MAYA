@@ -479,8 +479,8 @@ pub(crate) fn execute_into(
                     stack.push(result?);
                     return Ok(());
                 }
-                if depth >= 256 {
-                    return Err("VM exceeded maximum call depth (256)".to_string());
+                if depth >= 10_000 {
+                    return Err("VM exceeded maximum call depth (10000)".to_string());
                 }
                 let func = chunk
                     .functions

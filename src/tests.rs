@@ -820,6 +820,34 @@ fn run_file_handles_bare_filename_without_dot_slash() {
 }
 
 #[test]
+fn supports_complete_hindi_logical_ops_init_and_boolean_output() {
+    let source = r#"
+        दर्शय(सत्य और असत्य, सत्य या असत्य, नहीं असत्य);
+        वर्ग डिब्बा {
+            फलनम् आरंभ(मान: पूर्णांक) {
+                स्व.मान = मान;
+            }
+            फलनम् पढ़ा(): पूर्णांक {
+                प्रत्यर्पय स्व.मान;
+            }
+        }
+        ड = नव डिब्बा(77);
+        दर्शय(ड.पढ़ा());
+    "#;
+    assert_eq!(run(source).unwrap(), "असत्य सत्य सत्य\n77\n");
+}
+
+#[test]
+fn vm_supports_deep_recursion_sum_to_5000() {
+    let source = "def sum_to(int n): int {\n    if (n <= 0) { return 0; }\n    return n + sum_to(n - 1);\n}\nprint(sum_to(5000));\n";
+    let config = crate::RuntimeConfig {
+        max_steps: 200_000,
+        ..crate::RuntimeConfig::default()
+    };
+    assert_eq!(crate::run_vm(source, &config).unwrap(), "12502500\n");
+}
+
+#[test]
 fn supports_dict_literals_and_indexing() {
     let source = r#"
         d = {"naam": "Vidhu", "age": 20};
