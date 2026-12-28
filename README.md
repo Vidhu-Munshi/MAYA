@@ -1,5 +1,8 @@
 # MAYA
 
+> README policy: सभी नई documentation में English और हिंदी/Hinglish दोनों सेक्शन
+> रखे जाएँगे। AI-only project decisions को README या Git में नहीं रखा जाएगा।
+
 MAYA is a small language experiment powered by a dependency-free Rust
 interpreter. The first milestone uses readable English keywords with
 C/Java-style punctuation and blocks.
@@ -146,22 +149,28 @@ and floats such as `1.5`.
 `examples/example_english/modules.maya` imports `math` and the adjacent `helpers.maya` file.
 
 The lexer also recognizes C23 keywords and Java SE 25 reserved and contextual
-keywords. Java contextual words are reserved everywhere in MAYA. These words
-are recognized but most are not executable yet; `null` is recognized as a
-literal but is not implemented. The inventory follows the
+keywords. Java contextual words are reserved everywhere in MAYA. Many of these
+words are recognized but not executable yet. `null` (`शून्यम्`) is implemented
+as a runtime value with `==`/`!=` equality. The inventory follows the
 [C keyword list](https://en.cppreference.com/w/c/keyword) and
 [Java Language Specification, section 3.9](https://docs.oracle.com/javase/specs/jls/se25/html/jls-3.html#jls-3.9).
 
-Language programs have no general file, network, process, or native-code
-access. Explicit imports can load project-local `.maya` modules. Execution is
-limited to 100,000 statements and function calls have a depth limit.
+In default sandbox mode, MAYA programs have no `python`, `java`, `gui`, or
+`env` access (pass `--allow-interop` or `--unrestricted` to enable them).
+Explicit imports can load project-local `.maya` modules (including functions,
+classes, and interfaces). Execution is bounded by configurable step, call-depth,
+module, thread-count, and thread-depth limits (`RuntimeConfig`).
 This prototype is not a security guarantee and does not provide Rust's
 compile-time guarantees or native-code performance; those require separate
 design work.
 
-Hindi/Devanagari keywords, `do-while`, a native compiler, and GUI APIs are not
-implemented yet. Future GUI APIs will expose Swing-style components only;
-low-level desktop APIs will not be part of the MAYA language interface.
+Hindi/Devanagari keywords, Devanagari digits (`०`–`९`), danda statement
+terminators (`।`), UTF-8 BOM stripping, ZWJ/ZWNJ in identifiers, nukta
+normalization (`ड़`, `ढ़`, etc.), OOP (`class`/`extends`/`implements`/
+`interface`/`private`/`public`/`super`), `thread.parallel`, native `nn`, a
+bytecode compiler/stack VM (`--bytecode`/`--vm`), and basic OS-backed GUI
+dialogs/windows (`gui`, requiring `--allow-interop`) are implemented.
+`do-while` and a native LLVM compiler are not implemented yet.
 
 ## हिंदी
 
@@ -333,22 +342,24 @@ Binary `LogisticRegression` में fit, predict, probabilities और score �
 ### Keywords और सीमाएँ
 
 Lexer C23 keywords और Java SE 25 reserved तथा contextual keywords को पहचानता है।
-Java के contextual words को MAYA में हर जगह reserved माना गया है। ये शब्द पहचाने
-जाते हैं, लेकिन उनमें से अधिकांश अभी executable features नहीं हैं। `null` को literal
-के रूप में पहचाना जाता है, लेकिन अभी implement नहीं है। Keyword inventory
+Java के contextual words को MAYA में हर जगह reserved माना गया है। इनमें से अधिकांश
+शब्द पहचाने जाते हैं लेकिन अभी executable features नहीं हैं। `null` (`शून्यम्`)
+अब `==`/`!=` तुलना के साथ implement है। Keyword inventory
 [C keyword list](https://en.cppreference.com/w/c/keyword) और
 [Java Language Specification, section 3.9](https://docs.oracle.com/javase/specs/jls/se25/html/jls-3.html#jls-3.9) का अनुसरण करती है।
 
-MAYA programs को general file, network, process या native-code access नहीं मिलता।
-Explicit imports केवल project-local `.maya` modules को load कर सकते हैं। Execution
-की सीमा 100,000 statements है और function calls की depth limit है।
+डिफ़ॉल्ट sandbox mode में `python`, `java`, `gui` और `env` बंद रहते हैं (इन्हें
+चलाने के लिए `--allow-interop` या `--unrestricted` दें)। Explicit imports
+project-local `.maya` modules (functions, classes और interfaces सहित) लोड कर
+सकते हैं। Execution configurable step, call-depth, module, thread-count और
+thread-depth सीमाओं (`RuntimeConfig`) से नियंत्रित है।
 
-यह prototype Rust की compile-time guarantees या native-code performance नहीं देता।
-इन guarantees के लिए अलग design work आवश्यक है।
-
-Hindi/Devanagari keywords, `do-while`, native compiler और GUI APIs अभी implement
-नहीं हैं। भविष्य के GUI APIs में केवल Swing-style components expose किए जाएँगे;
-low-level desktop APIs MAYA language interface का हिस्सा नहीं होंगे।
+Hindi/Devanagari keywords, देवनागरी अंक (`०`–`९`), पूर्ण विराम (`।`) statement
+terminator, UTF-8 BOM, identifier में ZWJ/ZWNJ, nukta normalization (`ड़`, `ढ़`
+आदि), OOP (`class`/`extends`/`implements`/`interface`/`private`/`public`/
+`super`), `thread.parallel`, native `nn`, bytecode compiler/stack VM
+(`--bytecode`/`--vm`) और बेसिक GUI (`gui`, `--allow-interop` के साथ) implement
+हैं। `do-while` और native LLVM compiler अभी implement नहीं हैं।
 
 ### Entry function syntax
 
