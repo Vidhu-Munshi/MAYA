@@ -7,6 +7,8 @@ mod nn;
 mod parser;
 mod runtime;
 mod value;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -285,41 +287,66 @@ fn execute_program_with_output(
     match prepare_runtime(program, project_root, config, hindi_output) {
         Err(err) => (String::new(), Err(err)),
         Ok((mut runtime, statements, entry_point)) => {
-            // Use an 8 MB thread stack so deep recursion works in Windows debug builds.
-            let handle = std::thread::Builder::new()
-                .stack_size(8 * 1024 * 1024)
-                .spawn(move || {
-                    let mut variables = Variables::new();
-                    let result = if let Some(entry_point) = entry_point {
-                        runtime.execute_entry(&entry_point, &mut variables)
-                    } else {
-                        match runtime.execute_statements(&statements, &mut variables) {
-                            Ok(Some(ControlFlow::Return(_))) => {
-                                Err("return cannot be used outside a function".to_string())
-                            }
-                            Ok(Some(ControlFlow::Break)) => {
-                                Err("'break' cannot be used outside a loop".to_string())
-                            }
-                            Ok(Some(ControlFlow::Continue)) => {
-                                Err("'continue' cannot be used outside a loop".to_string())
-                            }
-                            Ok(None) => Ok(()),
-                            Err(err) => Err(err),
+            #[cfg(target_arch = "wasm32")]
+            {
+                let mut variables = Variables::new();
+                let result = if let Some(entry_point) = entry_point {
+                    runtime.execute_entry(&entry_point, &mut variables)
+                } else {
+                    match runtime.execute_statements(&statements, &mut variables) {
+                        Ok(Some(ControlFlow::Return(_))) => {
+                            Err("return cannot be used outside a function".to_string())
                         }
-                    };
-                    (runtime.output, result)
-                });
-            match handle {
-                Ok(h) => h.join().unwrap_or_else(|_| {
-                    (
+                        Ok(Some(ControlFlow::Break)) => {
+                            Err("'break' cannot be used outside a loop".to_string())
+                        }
+                        Ok(Some(ControlFlow::Continue)) => {
+                            Err("'continue' cannot be used outside a loop".to_string())
+                        }
+                        Ok(None) => Ok(()),
+                        Err(err) => Err(err),
+                    }
+                };
+                return (runtime.output, result);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                // Use an 8 MB thread stack so deep recursion works in Windows debug builds.
+                let handle = std::thread::Builder::new()
+                    .stack_size(8 * 1024 * 1024)
+                    .spawn(move || {
+                        let mut variables = Variables::new();
+                        let result = if let Some(entry_point) = entry_point {
+                            runtime.execute_entry(&entry_point, &mut variables)
+                        } else {
+                            match runtime.execute_statements(&statements, &mut variables) {
+                                Ok(Some(ControlFlow::Return(_))) => {
+                                    Err("return cannot be used outside a function".to_string())
+                                }
+                                Ok(Some(ControlFlow::Break)) => {
+                                    Err("'break' cannot be used outside a loop".to_string())
+                                }
+                                Ok(Some(ControlFlow::Continue)) => {
+                                    Err("'continue' cannot be used outside a loop".to_string())
+                                }
+                                Ok(None) => Ok(()),
+                                Err(err) => Err(err),
+                            }
+                        };
+                        (runtime.output, result)
+                    });
+                match handle {
+                    Ok(h) => h.join().unwrap_or_else(|_| {
+                        (
+                            String::new(),
+                            Err("interpreter thread panicked".to_string()),
+                        )
+                    }),
+                    Err(err) => (
                         String::new(),
-                        Err("interpreter thread panicked".to_string()),
-                    )
-                }),
-                Err(err) => (
-                    String::new(),
-                    Err(format!("failed to start runtime thread: {err}")),
-                ),
+                        Err(format!("failed to start runtime thread: {err}")),
+                    ),
+                }
             }
         }
     }

@@ -8,6 +8,7 @@ Rust में बनी एक छोटी, zero-dependency प्रयोग
 - **MSRV:** Rust `1.82+`
 - **Full Reference / पूरा संदर्भ:** [LANGUAGE.md](LANGUAGE.md)
 - **VS Code extension / VS Code एक्सटेंशन:** [editors/vscode-maya](editors/vscode-maya)
+- **Browser Playground (WASM):** [playground](playground) ([build guide](playground/README.md))
 
 ---
 
