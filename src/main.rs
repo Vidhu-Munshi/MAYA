@@ -797,15 +797,15 @@ impl Parser {
             )),
             _ => Err(self.error(message)),
         }
+    }
 
-        fn module_path(&mut self, message: &str) -> Result<String, String> {
-            let mut path = self.identifier(message)?;
-            while self.matches(&TokenKind::Dot) {
-                path.push('.');
-                path.push_str(&self.identifier("expected a module name after '.'")?);
-            }
-            Ok(path)
+    fn module_path(&mut self, message: &str) -> Result<String, String> {
+        let mut path = self.identifier(message)?;
+        while self.matches(&TokenKind::Dot) {
+            path.push('.');
+            path.push_str(&self.identifier("expected a module name after '.'")?);
         }
+        Ok(path)
     }
 
     fn consume(&mut self, expected: TokenKind, message: &str) -> Result<(), String> {
