@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use lexer::lex;
 use parser::{Function, Parser, Program};
 use runtime::Runtime;
+pub use aliases::translate_error_hi;
 pub use runtime::RuntimeConfig;
 use value::{ControlFlow, Variables};
 

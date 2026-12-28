@@ -4,7 +4,22 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::process;
 
-use maya::{compile_source, run_file_with_output, run_vm_with_output, ReplSession, RuntimeConfig};
+use maya::{
+    compile_source, run_file_with_output, run_vm_with_output, translate_error_hi, ReplSession,
+    RuntimeConfig,
+};
+
+fn source_uses_hindi(source: &str) -> bool {
+    source.chars().any(|c| ('\u{0900}'..='\u{097F}').contains(&c))
+}
+
+fn print_error(error: &str, hindi: bool) {
+    if hindi {
+        eprintln!("{error}\n{}", translate_error_hi(error));
+    } else {
+        eprintln!("{error}");
+    }
+}
 
 fn print_help(program: &str) {
     println!(
@@ -113,7 +128,7 @@ fn main() {
             let (output, result) = session.eval(&buffer);
             print!("{output}");
             if let Err(error) = result {
-                eprintln!("{error}");
+                print_error(&error, source_uses_hindi(&buffer));
             }
             buffer.clear();
         }
@@ -137,7 +152,7 @@ fn main() {
     };
     print!("{output}");
     if let Err(error) = result {
-        eprintln!("{error}");
+        print_error(&error, source_uses_hindi(&source));
         process::exit(1);
     }
 }

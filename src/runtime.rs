@@ -11,6 +11,30 @@ use crate::native::{
 };
 use crate::parser::{BinaryOp, ClassDecl, Expr, Function, SpannedStmt, Stmt, ValueType};
 
+pub(crate) fn assign_nested_index(
+    root: &mut Value,
+    indices: &[usize],
+    value: Value,
+    target_name: &str,
+) -> Result<(), String> {
+    let mut slot = root;
+    let last = indices.len() - 1;
+    for (pos, &idx) in indices.iter().enumerate() {
+        let Value::List(items) = slot else {
+            return Err(format!("'{target_name}' is not a list"));
+        };
+        if idx >= items.len() {
+            return Err(format!("list index {idx} is out of bounds"));
+        }
+        if pos == last {
+            items[idx] = value;
+            return Ok(());
+        }
+        slot = &mut items[idx];
+    }
+    Ok(())
+}
+
 pub(crate) fn with_line(message: String, line: usize) -> String {
     if line == 0 || has_line_prefix(&message) {
         message
@@ -224,22 +248,22 @@ impl Runtime {
                         None
                     })
                 }
-                Stmt::AssignIndex(target, index_expr, value_expr) => (|| {
-                    let index = self.evaluate(index_expr, variables)?;
-                    let value = self.evaluate(value_expr, variables)?;
-                    let Value::Integer(idx) = index else {
-                        return Err("list index must be an integer".to_string());
-                    };
-                    let idx = usize::try_from(idx)
-                        .map_err(|_| "list index must not be negative".to_string())?;
-                    let Some(Value::List(mut items)) = variables.get(target).cloned() else {
-                        return Err(format!("'{target}' is not a list"));
-                    };
-                    if idx >= items.len() {
-                        return Err(format!("list index {idx} is out of bounds"));
+                Stmt::AssignIndex(target, index_exprs, value_expr) => (|| {
+                    let mut indices = Vec::with_capacity(index_exprs.len());
+                    for index_expr in index_exprs {
+                        let Value::Integer(idx) = self.evaluate(index_expr, variables)? else {
+                            return Err("list index must be an integer".to_string());
+                        };
+                        let idx = usize::try_from(idx)
+                            .map_err(|_| "list index must not be negative".to_string())?;
+                        indices.push(idx);
                     }
-                    items[idx] = value;
-                    variables.assign(target, Value::List(items));
+                    let value = self.evaluate(value_expr, variables)?;
+                    let Some(mut root) = variables.get(target).cloned() else {
+                        return Err(format!("undefined variable '{target}'"));
+                    };
+                    assign_nested_index(&mut root, &indices, value, target)?;
+                    variables.assign(target, root);
                     Ok(None)
                 })(),
                 Stmt::AssignMember(target, field, expr) => (|| {

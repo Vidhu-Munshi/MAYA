@@ -3,7 +3,7 @@ use std::fmt::Write as FmtWrite;
 
 use crate::native::{builtin_len, evaluate_binary, truthy};
 use crate::parser::{BinaryOp, Expr, Program, SpannedStmt, Stmt, ValueType};
-use crate::runtime::{value_matches_type, with_line};
+use crate::runtime::{assign_nested_index, value_matches_type, with_line};
 use crate::value::Value;
 
 #[derive(Clone, Debug)]
@@ -11,7 +11,7 @@ pub(crate) enum OpCode {
     Push(Value),
     Load(String),
     Store(String),
-    StoreIndex(String),
+    StoreIndex(String, usize),
     Declare(String),
     Binary(BinaryOp),
     Neg,
@@ -121,10 +121,12 @@ fn compile_stmt(
             compile_expr(expr, line, chunk)?;
             emit(chunk, OpCode::Store(name.clone()), line);
         }
-        Stmt::AssignIndex(target, index, value) => {
-            compile_expr(index, line, chunk)?;
+        Stmt::AssignIndex(target, indices, value) => {
+            for idx_expr in indices {
+                compile_expr(idx_expr, line, chunk)?;
+            }
             compile_expr(value, line, chunk)?;
-            emit(chunk, OpCode::StoreIndex(target.clone()), line);
+            emit(chunk, OpCode::StoreIndex(target.clone(), indices.len()), line);
         }
         Stmt::Print(exprs) => {
             for expr in exprs {
@@ -393,14 +395,19 @@ pub(crate) fn execute_into(
                         frame.locals.insert(name, val);
                     }
                 }),
-            OpCode::StoreIndex(name) => (|| {
+            OpCode::StoreIndex(name, count) => (|| {
                 let value = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
-                let index = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
-                let Value::Integer(idx) = index else {
-                    return Err("list index must be an integer".to_string());
-                };
-                let idx = usize::try_from(idx)
-                    .map_err(|_| "list index must not be negative".to_string())?;
+                let start = stack.len().checked_sub(count).ok_or("VM stack underflow")?;
+                let raw_indices = stack.split_off(start);
+                let mut indices = Vec::with_capacity(count);
+                for index in raw_indices {
+                    let Value::Integer(idx) = index else {
+                        return Err("list index must be an integer".to_string());
+                    };
+                    let idx = usize::try_from(idx)
+                        .map_err(|_| "list index must not be negative".to_string())?;
+                    indices.push(idx);
+                }
                 let target = if let Some(v) = frame.locals.get_mut(&name) {
                     v
                 } else if let Some(v) = globals.get_mut(&name) {
@@ -408,14 +415,7 @@ pub(crate) fn execute_into(
                 } else {
                     return Err(format!("undefined variable '{name}'"));
                 };
-                let Value::List(items) = target else {
-                    return Err(format!("'{name}' is not a list"));
-                };
-                if idx >= items.len() {
-                    return Err(format!("list index {idx} is out of bounds"));
-                }
-                items[idx] = value;
-                Ok(())
+                assign_nested_index(target, &indices, value, &name)
             })(),
             OpCode::Binary(op) => (|| {
                 let right = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;

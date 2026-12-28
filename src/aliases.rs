@@ -113,3 +113,66 @@ pub(crate) fn resolve_method(name: &str) -> &str {
         _ => name,
     }
 }
+
+pub fn translate_error_hi(message: &str) -> String {
+    let mut rest = message;
+    let prefix = if let Some(after) = message.strip_prefix("line ") {
+        let digits = after.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits > 0 && after[digits..].starts_with(": ") {
+            let line_num = &after[..digits];
+            rest = &after[digits + 2..];
+            format!("पंक्ति {line_num}: ")
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
+    let body = match rest {
+        "division by zero" => "शून्य से भाग नहीं दिया जा सकता".to_string(),
+        "condition must be a boolean" => {
+            "शर्त सत्य/असत्य (boolean) होनी चाहिए".to_string()
+        }
+        "integer overflow" => "पूर्णांक सीमा से बाहर हो गया".to_string(),
+        "list index must be an integer" => "सूची सूचकांक पूर्णांक होना चाहिए".to_string(),
+        "list index must not be negative" => "सूची सूचकांक ऋणात्मक नहीं हो सकता".to_string(),
+        s if s.starts_with("undefined variable '") && s.ends_with('\'') => {
+            let name = &s["undefined variable '".len()..s.len() - 1];
+            format!("अपरिभाषित चर '{name}'")
+        }
+        s if s.starts_with("undefined function '") && s.ends_with('\'') => {
+            let name = &s["undefined function '".len()..s.len() - 1];
+            format!("अपरिभाषित फलन '{name}'")
+        }
+        s if s.starts_with("list index ") && s.ends_with(" is out of bounds") => {
+            let idx = &s["list index ".len()..s.len() - " is out of bounds".len()];
+            format!("सूची सूचकांक {idx} सीमा से बाहर है")
+        }
+        s if s.ends_with(" is not a list") => {
+            let name = &s[..s.len() - " is not a list".len()];
+            format!("{name} सूची नहीं है")
+        }
+        s if s.starts_with("argument for '") && s.ends_with("' has the wrong type") => {
+            let name = &s["argument for '".len()..s.len() - "' has the wrong type".len()];
+            format!("'{name}' के लिए दिया गया मान गलत प्रकार का है")
+        }
+        s if s.ends_with(" returned the wrong type") => {
+            let name = &s[..s.len() - " returned the wrong type".len()];
+            format!("{name} ने गलत प्रकार का मान लौटाया")
+        }
+        s if s.contains("maximum nesting depth") => {
+            "अधिकतम नेस्टिंग गहराई पार हो गई".to_string()
+        }
+        s if s.contains("maximum function call depth") => {
+            "अधिकतम फलन कॉल गहराई पार हो गई".to_string()
+        }
+        s if s.contains("statement limit") || s.contains("step limit") => {
+            "अधिकतम कथन सीमा पूरी हो गई".to_string()
+        }
+        s if s.contains("expected ';'") => "अर्धविराम (';' या '।') अपेक्षित था".to_string(),
+        s if s.contains("expected '}'") => "'}' अपेक्षित था".to_string(),
+        other => other.to_string(),
+    };
+    format!("{prefix}{body}")
+}

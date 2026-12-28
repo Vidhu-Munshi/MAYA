@@ -447,23 +447,13 @@ fn repl_session_remembers_variables_functions_and_multiline_code() {
 }
 
 #[test]
-fn supports_list_item_assignment_string_concat_len_recursion_and_vm_type_checks() {
-    let basics = r#"
-        x = [1, 2, 3];
-        x[0] = 5;
-        print(x);
-        print("a" + "b", "नमस्ते" + " दुनिया");
-        print(len(x), len("hello"), लंबाई("नमस्ते"));
-    "#;
+fn supports_list_item_assignment() {
+    let source = "x = [1, 2, 3];\nx[0] = 5;\nprint(x);\n";
+    assert_eq!(run(source).unwrap(), "[5, 2, 3]\n");
     assert_eq!(
-        run(basics).unwrap(),
-        "[5, 2, 3]\nab नमस्ते दुनिया\n3 5 6\n"
+        crate::run_vm(source, &crate::RuntimeConfig::default()).unwrap(),
+        "[5, 2, 3]\n"
     );
-    assert_eq!(
-        crate::run_vm(basics, &crate::RuntimeConfig::default()).unwrap(),
-        "[5, 2, 3]\nab नमस्ते दुनिया\n3 5 6\n"
-    );
-
     let oob = "x = [1];\nx[2] = 9;\n";
     assert_eq!(
         run(oob).unwrap_err(),
@@ -473,14 +463,56 @@ fn supports_list_item_assignment_string_concat_len_recursion_and_vm_type_checks(
         crate::run_vm(oob, &crate::RuntimeConfig::default()).unwrap_err(),
         "line 2: list index 2 is out of bounds"
     );
+}
 
+#[test]
+fn supports_nested_list_assignment() {
+    let source = "x = [[1, 2], [3, 4]];\nx[1][0] = 9;\nprint(x);\n";
+    assert_eq!(run(source).unwrap(), "[[1, 2], [9, 4]]\n");
+    assert_eq!(
+        crate::run_vm(source, &crate::RuntimeConfig::default()).unwrap(),
+        "[[1, 2], [9, 4]]\n"
+    );
+    let bad = "x = [[1], 2];\nx[1][0] = 9;\n";
+    assert_eq!(run(bad).unwrap_err(), "line 2: 'x' is not a list");
+    assert_eq!(
+        crate::run_vm(bad, &crate::RuntimeConfig::default()).unwrap_err(),
+        "line 2: 'x' is not a list"
+    );
+}
+
+#[test]
+fn supports_string_concatenation() {
+    let source = "print(\"a\" + \"b\", \"नमस्ते\" + \" दुनिया\");\n";
+    assert_eq!(run(source).unwrap(), "ab नमस्ते दुनिया\n");
+    assert_eq!(
+        crate::run_vm(source, &crate::RuntimeConfig::default()).unwrap(),
+        "ab नमस्ते दुनिया\n"
+    );
+}
+
+#[test]
+fn supports_len_builtin_english_and_hindi() {
+    let source = "print(len([1, 2, 3]), len(\"hello\"), लंबाई(\"नमस्ते\"));\n";
+    assert_eq!(run(source).unwrap(), "3 5 6\n");
+    assert_eq!(
+        crate::run_vm(source, &crate::RuntimeConfig::default()).unwrap(),
+        "3 5 6\n"
+    );
+}
+
+#[test]
+fn supports_recursion_up_to_100() {
     let rec = "def sum_to(int n): int {\n    if (n <= 0) { return 0; }\n    return n + sum_to(n - 1);\n}\nprint(sum_to(100));\n";
     assert_eq!(run(rec).unwrap(), "5050\n");
     assert_eq!(
         crate::run_vm(rec, &crate::RuntimeConfig::default()).unwrap(),
         "5050\n"
     );
+}
 
+#[test]
+fn vm_rejects_wrong_argument_type() {
     let bad_arg = "def f(int a) { return a; }\nprint(f(\"hello\"));\n";
     assert_eq!(
         run(bad_arg).unwrap_err(),
@@ -490,7 +522,10 @@ fn supports_list_item_assignment_string_concat_len_recursion_and_vm_type_checks(
         crate::run_vm(bad_arg, &crate::RuntimeConfig::default()).unwrap_err(),
         "line 2: argument for 'a' has the wrong type"
     );
+}
 
+#[test]
+fn vm_rejects_wrong_return_type() {
     let bad_ret = "def g(): int { return \"nope\"; }\nprint(g());\n";
     assert_eq!(
         run(bad_ret).unwrap_err(),
@@ -499,6 +534,26 @@ fn supports_list_item_assignment_string_concat_len_recursion_and_vm_type_checks(
     assert_eq!(
         crate::run_vm(bad_ret, &crate::RuntimeConfig::default()).unwrap_err(),
         "line 2: function 'g' returned the wrong type"
+    );
+}
+
+#[test]
+fn translates_common_errors_to_hindi() {
+    assert_eq!(
+        crate::translate_error_hi("line 3: division by zero"),
+        "पंक्ति 3: शून्य से भाग नहीं दिया जा सकता"
+    );
+    assert_eq!(
+        crate::translate_error_hi("line 1: undefined variable 'अ'"),
+        "पंक्ति 1: अपरिभाषित चर 'अ'"
+    );
+    assert_eq!(
+        crate::translate_error_hi("line 2: condition must be a boolean"),
+        "पंक्ति 2: शर्त सत्य/असत्य (boolean) होनी चाहिए"
+    );
+    assert_eq!(
+        crate::translate_error_hi("line 4: list index 5 is out of bounds"),
+        "पंक्ति 4: सूची सूचकांक 5 सीमा से बाहर है"
     );
 }
 
