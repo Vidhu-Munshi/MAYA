@@ -419,6 +419,18 @@ struct LinearModel {
     intercept: f64,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct KnnTrainingData {
+    features: Vec<Vec<f64>>,
+    labels: Vec<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct KnnClassifierState {
+    neighbors: usize,
+    training: Option<KnnTrainingData>,
+}
+
 #[derive(Clone, Debug)]
 struct Function {
     parameters: Vec<(String, ValueType)>,
@@ -859,6 +871,7 @@ enum Value {
     List(Vec<Value>),
     LinearModel(LinearModel),
     RegressionEstimator(Option<LinearModel>),
+    KnnClassifier(KnnClassifierState),
 }
 
 impl std::fmt::Display for Value {
@@ -893,6 +906,17 @@ impl std::fmt::Display for Value {
                 )
             }
             Value::RegressionEstimator(None) => write!(f, "LinearRegression(untrained)"),
+            Value::KnnClassifier(state) => {
+                if state.training.is_some() {
+                    write!(f, "KNeighborsClassifier(n_neighbors={})", state.neighbors)
+                } else {
+                    write!(
+                        f,
+                        "KNeighborsClassifier(untrained, n_neighbors={})",
+                        state.neighbors
+                    )
+                }
+            }
         }
     }
 }
@@ -1001,7 +1025,7 @@ impl Runtime {
                     if let Some(module) = self.aliases.get(name).cloned() {
                         if !matches!(
                             module.as_str(),
-                            "math" | "ml" | "numpy" | "sklearn.linear_model"
+                            "math" | "ml" | "numpy" | "sklearn.linear_model" | "sklearn.neighbors"
                         ) {
                             return self.call(
                                 &format!("{module}.{member}"),
@@ -1108,6 +1132,11 @@ impl Runtime {
                 "sklearn.linear_model.LinearRegression" => {
                     Err("LinearRegression expects no arguments".to_string())
                 }
+                "sklearn.neighbors.KNeighborsClassifier" => call_native_module(
+                    "sklearn.neighbors",
+                    "KNeighborsClassifier",
+                    &values,
+                ),
                 _ => Err(format!("unsupported imported symbol '{symbol}'")),
             };
         }
@@ -1121,7 +1150,10 @@ impl Runtime {
             if !self.modules.contains(module) {
                 return Err(format!("module '{prefix}' has not been imported"));
             }
-            if matches!(module, "math" | "ml" | "numpy" | "sklearn.linear_model") {
+            if matches!(
+                module,
+                "math" | "ml" | "numpy" | "sklearn.linear_model" | "sklearn.neighbors"
+            ) {
                 return call_native_module(module, member, &values);
             }
             format!("{module}.{member}")
@@ -1187,9 +1219,33 @@ impl Runtime {
             .get(receiver_name)
             .cloned()
             .ok_or_else(|| format!("undefined variable '{receiver_name}'"))?;
-        let Value::RegressionEstimator(fitted_model) = current else {
-            return Err(format!("'{receiver_name}' does not support method '{method}'"));
-        };
+        match current {
+            Value::RegressionEstimator(fitted_model) => self.call_regression_method(
+                receiver_name,
+                method,
+                arguments,
+                variables,
+                fitted_model,
+            ),
+            Value::KnnClassifier(classifier) => self.call_knn_classifier_method(
+                receiver_name,
+                method,
+                arguments,
+                variables,
+                classifier,
+            ),
+            _ => Err(format!("'{receiver_name}' does not support method '{method}'")),
+        }
+    }
+
+    fn call_regression_method(
+        &mut self,
+        receiver_name: &str,
+        method: &str,
+        arguments: Vec<Value>,
+        variables: &mut HashMap<String, Value>,
+        fitted_model: Option<LinearModel>,
+    ) -> Result<Value, String> {
         match (method, arguments.as_slice()) {
             ("fit", [x, y]) => {
                 let x_values = numeric_matrix(x, "X")?;
@@ -1249,6 +1305,70 @@ impl Runtime {
             }
             ("score", _) => Err("LinearRegression.score expects X and y arrays".to_string()),
             _ => Err(format!("unknown LinearRegression method '{method}'")),
+        }
+    }
+
+    fn call_knn_classifier_method(
+        &mut self,
+        receiver_name: &str,
+        method: &str,
+        arguments: Vec<Value>,
+        variables: &mut HashMap<String, Value>,
+        classifier: KnnClassifierState,
+    ) -> Result<Value, String> {
+        match (method, arguments.as_slice()) {
+            ("fit", [x, y]) => {
+                let features = numeric_matrix(x, "X")?;
+                let labels = class_labels(y)?;
+                if features.len() != labels.len() {
+                    return Err("KNeighborsClassifier.fit requires matching X and y lengths".to_string());
+                }
+                if classifier.neighbors > features.len() {
+                    return Err(format!(
+                        "n_neighbors ({}) cannot exceed the number of training rows ({})",
+                        classifier.neighbors,
+                        features.len()
+                    ));
+                }
+                let fitted = Value::KnnClassifier(KnnClassifierState {
+                    neighbors: classifier.neighbors,
+                    training: Some(KnnTrainingData { features, labels }),
+                });
+                variables.insert(receiver_name.to_string(), fitted.clone());
+                Ok(fitted)
+            }
+            ("fit", _) => {
+                Err("KNeighborsClassifier.fit expects X and y arrays".to_string())
+            }
+            ("predict", [x]) => {
+                let training = classifier
+                    .training
+                    .as_ref()
+                    .ok_or_else(|| "KNeighborsClassifier must be fitted before predict".to_string())?;
+                let features = numeric_matrix(x, "X")?;
+                knn_predictions(&classifier, training, &features).map(Value::List)
+            }
+            ("predict", _) => Err("KNeighborsClassifier.predict expects one X array".to_string()),
+            ("score", [x, y]) => {
+                let training = classifier
+                    .training
+                    .as_ref()
+                    .ok_or_else(|| "KNeighborsClassifier must be fitted before score".to_string())?;
+                let features = numeric_matrix(x, "X")?;
+                let labels = class_labels(y)?;
+                if features.len() != labels.len() {
+                    return Err("KNeighborsClassifier.score requires matching X and y lengths".to_string());
+                }
+                let predictions = knn_predictions(&classifier, training, &features)?;
+                let correct = predictions
+                    .iter()
+                    .zip(&labels)
+                    .filter(|(prediction, expected)| prediction == expected)
+                    .count();
+                finite_float(correct as f64 / labels.len() as f64)
+            }
+            ("score", _) => Err("KNeighborsClassifier.score expects X and y arrays".to_string()),
+            _ => Err(format!("unknown KNeighborsClassifier method '{method}'")),
         }
     }
 }
@@ -1403,6 +1523,87 @@ fn numeric_matrix(value: &Value, argument_name: &str) -> Result<Vec<Vec<f64>>, S
         );
     }
     Ok(matrix)
+}
+
+fn class_labels(value: &Value) -> Result<Vec<Value>, String> {
+    let Value::List(labels) = value else {
+        return Err("y must be a list of class labels".to_string());
+    };
+    if labels.iter().any(|label| {
+        !matches!(
+            label,
+            Value::Integer(_) | Value::Float(_) | Value::Boolean(_) | Value::String(_)
+        )
+    }) {
+        return Err("class labels must be numbers, booleans, or strings".to_string());
+    }
+    Ok(labels.clone())
+}
+
+fn knn_predictions(
+    classifier: &KnnClassifierState,
+    training: &KnnTrainingData,
+    features: &[Vec<f64>],
+) -> Result<Vec<Value>, String> {
+    let expected_features = training
+        .features
+        .first()
+        .map(Vec::len)
+        .ok_or_else(|| "KNeighborsClassifier has no training data".to_string())?;
+    let mut predictions = Vec::with_capacity(features.len());
+    for row in features {
+        if row.len() != expected_features {
+            return Err(format!(
+                "prediction row has {} feature(s), but classifier expects {expected_features}",
+                row.len()
+            ));
+        }
+        let mut distances = training
+            .features
+            .iter()
+            .enumerate()
+            .map(|(index, training_row)| {
+                let distance = row
+                    .iter()
+                    .zip(training_row)
+                    .map(|(value, trained)| {
+                        let delta = value - trained;
+                        delta * delta
+                    })
+                    .sum::<f64>();
+                if distance.is_finite() {
+                    Ok((distance, index))
+                } else {
+                    Err("KNeighborsClassifier distance overflow".to_string())
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        distances.sort_by(|(left_distance, left_index), (right_distance, right_index)| {
+            left_distance
+                .total_cmp(right_distance)
+                .then_with(|| left_index.cmp(right_index))
+        });
+
+        let mut votes: Vec<(Value, usize)> = Vec::new();
+        for (_, index) in distances.into_iter().take(classifier.neighbors) {
+            let label = &training.labels[index];
+            if let Some((_, count)) = votes.iter_mut().find(|(candidate, _)| candidate == label) {
+                *count += 1;
+            } else {
+                votes.push((label.clone(), 1));
+            }
+        }
+        let mut winner = votes
+            .first()
+            .ok_or_else(|| "KNeighborsClassifier has no neighbors to vote".to_string())?;
+        for vote in votes.iter().skip(1) {
+            if vote.1 > winner.1 {
+                winner = vote;
+            }
+        }
+        predictions.push(winner.0.clone());
+    }
+    Ok(predictions)
 }
 
 fn linear_regression(x_values: &[Vec<f64>], y_values: &[f64]) -> Result<Value, String> {
@@ -1571,6 +1772,29 @@ fn call_native_module(module: &str, name: &str, arguments: &[Value]) -> Result<V
             }
             _ => Err(format!(
                 "unknown native function 'sklearn.linear_model.{name}'"
+            )),
+        },
+        "sklearn.neighbors" => match (name, arguments) {
+            ("KNeighborsClassifier", []) => Ok(Value::KnnClassifier(KnnClassifierState {
+                neighbors: 5,
+                training: None,
+            })),
+            ("KNeighborsClassifier", [Value::Integer(neighbors)]) => {
+                let neighbors = usize::try_from(*neighbors)
+                    .map_err(|_| "n_neighbors must be a positive integer".to_string())?;
+                if neighbors == 0 {
+                    return Err("n_neighbors must be a positive integer".to_string());
+                }
+                Ok(Value::KnnClassifier(KnnClassifierState {
+                    neighbors,
+                    training: None,
+                }))
+            }
+            ("KNeighborsClassifier", _) => {
+                Err("KNeighborsClassifier expects an optional positive integer".to_string())
+            }
+            _ => Err(format!(
+                "unknown native function 'sklearn.neighbors.{name}'"
             )),
         },
         _ => Err(format!("unknown native module '{module}'")),
@@ -1810,16 +2034,21 @@ fn execute_program(program: Program, project_root: Option<&Path>) -> Result<Stri
             &mut loading_modules,
         )?;
         if let Some(symbol) = import.symbol {
-            if import.module != "sklearn.linear_model" || symbol != "LinearRegression" {
-                return Err(format!(
-                    "native import does not provide '{symbol}' from '{}'",
-                    import.module
-                ));
-            }
-            imported_symbols.insert(
-                symbol,
-                "sklearn.linear_model.LinearRegression".to_string(),
-            );
+            let imported = match (import.module.as_str(), symbol.as_str()) {
+                ("sklearn.linear_model", "LinearRegression") => {
+                    "sklearn.linear_model.LinearRegression"
+                }
+                ("sklearn.neighbors", "KNeighborsClassifier") => {
+                    "sklearn.neighbors.KNeighborsClassifier"
+                }
+                _ => {
+                    return Err(format!(
+                        "native import does not provide '{symbol}' from '{}'",
+                        import.module
+                    ))
+                }
+            };
+            imported_symbols.insert(symbol, imported.to_string());
         } else {
             let alias = import.alias.unwrap_or_else(|| {
                 import
@@ -1852,7 +2081,10 @@ fn load_module(
     loaded_modules: &mut HashSet<String>,
     loading_modules: &mut HashSet<String>,
 ) -> Result<(), String> {
-    if matches!(module, "math" | "ml" | "numpy" | "sklearn.linear_model") {
+    if matches!(
+        module,
+        "math" | "ml" | "numpy" | "sklearn.linear_model" | "sklearn.neighbors"
+    ) {
         modules.insert(module.to_string());
         return Ok(());
     }
@@ -2139,6 +2371,46 @@ print(np.transpose(matrix));
         assert!(run(source)
             .unwrap_err()
             .contains("ragged arrays are unsupported"));
+    }
+
+    #[test]
+    fn knn_classifier_fits_predicts_and_scores() {
+        let source = r#"
+import numpy as np;
+from sklearn.neighbors import KNeighborsClassifier;
+X = np.array([[0], [1], [2], [3]]);
+y = np.array(["cold", "cold", "hot", "hot"]);
+model = KNeighborsClassifier(3);
+model.fit(X, y);
+prediction = model.predict([[0], [3]]);
+print(prediction[0], prediction[1]);
+print(model.score([[0], [3]], ["cold", "hot"]));
+"#;
+        assert_eq!(run(source).unwrap(), "cold hot\n1\n");
+    }
+
+    #[test]
+    fn knn_classifier_rejects_neighbors_above_training_count() {
+        let source = r#"
+from sklearn.neighbors import KNeighborsClassifier;
+model = KNeighborsClassifier(3);
+model.fit([[0], [1]], ["left", "right"]);
+"#;
+        assert!(run(source)
+            .unwrap_err()
+            .contains("cannot exceed the number of training rows"));
+    }
+
+    #[test]
+    fn knn_classifier_requires_fit_before_prediction() {
+        let source = r#"
+from sklearn.neighbors import KNeighborsClassifier;
+model = KNeighborsClassifier(1);
+model.predict([[0]]);
+"#;
+        assert!(run(source)
+            .unwrap_err()
+            .contains("must be fitted before predict"));
     }
 
     #[test]

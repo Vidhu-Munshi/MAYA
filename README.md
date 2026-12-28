@@ -72,7 +72,9 @@ API subset, not a full copy of either Python package or a bridge to Python.
 The current least-squares solver requires enough training rows and independent
 features. The native NumPy subset also includes `shape`, `sum`, `mean`, `std`,
 `min`, `max`, `dot`, and 2D `transpose`; see `examples/numpy_basics.maya`.
-Lists use square brackets and floats such as `1.5`.
+`sklearn.neighbors.KNeighborsClassifier` supports fit, predict, and accuracy
+score; see `examples/ml_knn_classifier.maya`. Lists use square brackets and
+floats such as `1.5`.
 
 `examples/modules.maya` imports `math` and the adjacent `helpers.maya` file.
 
