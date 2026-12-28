@@ -12,6 +12,10 @@ Install the Rust toolchain, then run a source file with:
 cargo run -- examples/hello.maya
 ```
 
+In VS Code, the workspace Code Runner setting also maps `.maya` files to the
+MAYA interpreter. Open the project folder, then use **Run Code** on a `.maya`
+file. This requires the Code Runner extension and Cargo on `PATH`.
+
 Try the built-in and project-local imports with:
 
 ```text

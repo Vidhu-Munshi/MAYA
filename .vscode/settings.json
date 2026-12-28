@@ -1,0 +1,7 @@
+{
+  "code-runner.executorMapByFileExtension": {
+    ".maya": "cargo run --quiet --manifest-path \"$workspaceRoot\\Cargo.toml\" -- \"$fullFileName\""
+  },
+  "code-runner.runInTerminal": true,
+  "code-runner.saveFileBeforeRun": true
+}
