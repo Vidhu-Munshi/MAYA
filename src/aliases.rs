@@ -56,6 +56,8 @@ pub(crate) fn resolve_module(name: &str) -> Option<&'static str> {
         "पायथन" => Some("python"),
         "जावा" => Some("java"),
         "दृश्य" => Some("gui"),
+        "समय" => Some("time"),
+        "फ़ाइल" | "फाइल" => Some("io"),
         _ => None,
     }
 }
@@ -99,6 +101,15 @@ pub(crate) fn resolve_native_member(name: &str) -> &str {
         "सूची" => "list_packages",
         "चेतावनी" => "alert",
         "खिड़की" => "window",
+        "वर्गमूल" => "sqrt",
+        "घात" => "pow",
+        "तल" => "floor",
+        "यादृच्छिक" => "random",
+        "समय_मिसे" => "now_ms",
+        "समय_सेकंड" => "now_secs",
+        "पढ़ो" | "प\u{095D}ो" => "read",
+        "लिखो" => "write",
+        "मौजूद" => "exists",
         _ => name,
     }
 }

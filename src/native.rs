@@ -147,6 +147,44 @@ fn call_math(name: &str, arguments: &[Value]) -> Result<Value, String> {
             }
         }
         ("min" | "max", _) => Err(format!("math.{name} expects two number arguments")),
+        ("sqrt", [value]) => {
+            let n = numeric_value(value).ok_or_else(|| "math.sqrt expects a number".to_string())?;
+            if n < 0.0 {
+                return Err("math.sqrt expects a non-negative number".to_string());
+            }
+            finite_float(n.sqrt())
+        }
+        ("sqrt", _) => Err("math.sqrt expects one number argument".to_string()),
+        ("pow", [base, exp]) => {
+            let b = numeric_value(base).ok_or_else(|| "math.pow expects numeric arguments".to_string())?;
+            let e = numeric_value(exp).ok_or_else(|| "math.pow expects numeric arguments".to_string())?;
+            finite_float(b.powf(e))
+        }
+        ("pow", _) => Err("math.pow expects two number arguments".to_string()),
+        ("floor", [value]) => {
+            let n = numeric_value(value).ok_or_else(|| "math.floor expects a number".to_string())?;
+            Ok(Value::Integer(n.floor() as i64))
+        }
+        ("floor", _) => Err("math.floor expects one number argument".to_string()),
+        ("random", []) => {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static STATE: AtomicU64 = AtomicU64::new(0);
+            let mut s = STATE.load(Ordering::Relaxed);
+            if s == 0 {
+                s = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0x9E37_79B9_7F4A_7C15)
+                    | 1;
+            }
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            STATE.store(s, Ordering::Relaxed);
+            let unit = ((s >> 11) as f64) / ((1u64 << 53) as f64);
+            finite_float(unit)
+        }
+        ("random", _) => Err("math.random expects no arguments".to_string()),
         _ => Err(format!("unknown built-in function 'math.{name}'")),
     }
 }

@@ -820,6 +820,40 @@ fn run_file_handles_bare_filename_without_dot_slash() {
 }
 
 #[test]
+fn supports_math_sqrt_pow_floor_random_and_time() {
+    let source = r#"
+        import math;
+        import time;
+        print(math.sqrt(16), math.pow(2, 5), math.floor(3.9));
+        r = math.random();
+        print(r >= 0.0 && r < 1.0);
+        print(time.now_secs() > 0, time.now_ms() > 0);
+    "#;
+    assert_eq!(run(source).unwrap(), "4 32 3\ntrue\ntrue true\n");
+}
+
+#[test]
+fn io_module_requires_allow_interop_and_reads_writes_files() {
+    assert!(run(r#"import io; print(io.exists("Cargo.toml"));"#)
+        .unwrap_err()
+        .contains("disabled in sandbox mode"));
+    let path = std::env::temp_dir()
+        .join("maya_io_test.txt")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let source = format!(
+        "import io;\nio.write(\"{path}\", \"नमस्ते MAYA\");\nprint(io.exists(\"{path}\"), io.read(\"{path}\"));\n"
+    );
+    let config = crate::RuntimeConfig {
+        allow_interop: true,
+        ..crate::RuntimeConfig::default()
+    };
+    let out = crate::run_source(&source, &config).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(out, "true नमस्ते MAYA\n");
+}
+
+#[test]
 fn supports_complete_hindi_logical_ops_init_and_boolean_output() {
     let source = r#"
         दर्शय(सत्य और असत्य, सत्य या असत्य, नहीं असत्य);

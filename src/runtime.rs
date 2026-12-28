@@ -857,6 +857,11 @@ impl Runtime {
                 }
                 crate::interop::call_env(member, values)
             }
+            "time" | "maya.time" => crate::interop::call_time(member, values),
+            "io" | "maya.io" if !self.allow_interop => Err(format!(
+                "'{module}.{member}' is disabled in sandbox mode (pass --allow-interop or --unrestricted)"
+            )),
+            "io" | "maya.io" => crate::interop::call_io(member, values),
             "thread" | "maya.thread" => self.call_thread(member, values),
             "python" | "maya.python" | "java" | "maya.java" | "gui" | "maya.gui"
                 if !self.allow_interop =>

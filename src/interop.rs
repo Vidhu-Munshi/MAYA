@@ -24,7 +24,58 @@ pub(crate) fn is_builtin_module(module: &str) -> bool {
             | "maya.java"
             | "gui"
             | "maya.gui"
+            | "time"
+            | "maya.time"
+            | "io"
+            | "maya.io"
     )
+}
+
+pub(crate) fn call_time(name: &str, args: &[Value]) -> Result<Value, String> {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    match (name, args) {
+        ("now_ms", []) => {
+            let ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| "system clock is before UNIX_EPOCH".to_string())?
+                .as_millis();
+            Ok(Value::Integer(ms as i64))
+        }
+        ("now_secs", []) => {
+            let secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| "system clock is before UNIX_EPOCH".to_string())?
+                .as_secs();
+            Ok(Value::Integer(secs as i64))
+        }
+        ("sleep_ms", [Value::Integer(ms)]) => {
+            if !(0..=5_000).contains(ms) {
+                return Err("time.sleep_ms expects 0..=5000 ms".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(*ms as u64));
+            Ok(Value::Null)
+        }
+        _ => Err(format!("unknown or invalid call to 'time.{name}'")),
+    }
+}
+
+pub(crate) fn call_io(name: &str, args: &[Value]) -> Result<Value, String> {
+    match (name, args) {
+        ("read", [Value::String(path)]) => {
+            std::fs::read_to_string(path)
+                .map(Value::String)
+                .map_err(|err| format!("cannot read '{path}': {err}"))
+        }
+        ("write", [Value::String(path), Value::String(content)]) => {
+            std::fs::write(path, content)
+                .map(|()| Value::Boolean(true))
+                .map_err(|err| format!("cannot write '{path}': {err}"))
+        }
+        ("exists", [Value::String(path)]) => {
+            Ok(Value::Boolean(std::path::Path::new(path).exists()))
+        }
+        _ => Err(format!("unknown or invalid call to 'io.{name}'")),
+    }
 }
 
 pub(crate) fn call_env(name: &str, args: &[Value]) -> Result<Value, String> {
