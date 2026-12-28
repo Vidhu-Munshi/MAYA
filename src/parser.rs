@@ -112,11 +112,14 @@ pub(crate) struct ImportDecl {
     pub(crate) symbol: Option<String>,
 }
 
+const MAX_PARSE_DEPTH: usize = 128;
+
 pub(crate) struct Parser {
     tokens: Vec<Token>,
     current: usize,
     in_function: bool,
     loop_depth: usize,
+    depth: usize,
 }
 
 impl Parser {
@@ -126,7 +129,18 @@ impl Parser {
             current: 0,
             in_function: false,
             loop_depth: 0,
+            depth: 0,
         }
+    }
+
+    fn enter_depth(&mut self) -> Result<(), String> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(self.error(&format!(
+                "maximum nesting depth ({MAX_PARSE_DEPTH}) exceeded"
+            )));
+        }
+        self.depth += 1;
+        Ok(())
     }
 
     pub(crate) fn parse(&mut self) -> Result<Program, String> {
@@ -445,19 +459,24 @@ impl Parser {
     }
 
     fn parse_statements(&mut self, in_block: bool) -> Result<Vec<Stmt>, String> {
-        let mut statements = Vec::new();
-        loop {
-            match self.peek().kind.clone() {
-                TokenKind::Eof if !in_block => return Ok(statements),
-                TokenKind::RightBrace if in_block => {
-                    self.advance();
-                    return Ok(statements);
+        self.enter_depth()?;
+        let result = (|| {
+            let mut statements = Vec::new();
+            loop {
+                match self.peek().kind.clone() {
+                    TokenKind::Eof if !in_block => return Ok(statements),
+                    TokenKind::RightBrace if in_block => {
+                        self.advance();
+                        return Ok(statements);
+                    }
+                    TokenKind::Eof => return Err(self.error("expected '}' to close block")),
+                    TokenKind::RightBrace => return Err(self.error("unexpected '}'")),
+                    _ => statements.push(self.statement()?),
                 }
-                TokenKind::Eof => return Err(self.error("expected '}' to close block")),
-                TokenKind::RightBrace => return Err(self.error("unexpected '}'")),
-                _ => statements.push(self.statement()?),
             }
-        }
+        })();
+        self.depth -= 1;
+        result
     }
 
     fn statement(&mut self) -> Result<Stmt, String> {
@@ -615,7 +634,10 @@ impl Parser {
     }
 
     fn expression(&mut self) -> Result<Expr, String> {
-        self.logical_or()
+        self.enter_depth()?;
+        let result = self.logical_or();
+        self.depth -= 1;
+        result
     }
 
     fn logical_or(&mut self) -> Result<Expr, String> {
@@ -683,10 +705,16 @@ impl Parser {
 
     fn unary(&mut self) -> Result<Expr, String> {
         if self.matches(&TokenKind::Minus) {
-            return Ok(Expr::UnaryMinus(Box::new(self.unary()?)));
+            self.enter_depth()?;
+            let result = self.unary().map(|e| Expr::UnaryMinus(Box::new(e)));
+            self.depth -= 1;
+            return result;
         }
         if self.matches(&TokenKind::Bang) {
-            return Ok(Expr::UnaryNot(Box::new(self.unary()?)));
+            self.enter_depth()?;
+            let result = self.unary().map(|e| Expr::UnaryNot(Box::new(e)));
+            self.depth -= 1;
+            return result;
         }
         self.postfix()
     }
@@ -746,18 +774,23 @@ impl Parser {
                 token.line, token.column
             )),
             TokenKind::LeftParen => {
+                self.enter_depth()?;
                 let expr = self.expression()?;
                 self.consume(TokenKind::RightParen, "expected ')' after expression")?;
+                self.depth -= 1;
                 Ok(expr)
             }
             TokenKind::LeftBracket => {
+                self.enter_depth()?;
                 let mut values = Vec::new();
                 if self.matches(&TokenKind::RightBracket) {
+                    self.depth -= 1;
                     return Ok(Expr::List(values));
                 }
                 loop {
                     values.push(self.expression()?);
                     if self.matches(&TokenKind::RightBracket) {
+                        self.depth -= 1;
                         return Ok(Expr::List(values));
                     }
                     self.consume(TokenKind::Comma, "expected ',' between list values")?;

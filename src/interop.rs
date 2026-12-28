@@ -204,7 +204,7 @@ fn show_alert(title: &str, message: &str) -> Result<(), String> {
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "macos")]
     {
@@ -258,7 +258,7 @@ fn show_window(
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -267,18 +267,33 @@ fn show_window(
     }
 }
 
-fn value_to_json(value: &Value) -> Result<String, String> {
+pub(crate) fn value_to_json(value: &Value) -> Result<String, String> {
     match value {
         Value::Null => Ok("null".to_string()),
         Value::Boolean(b) => Ok(b.to_string()),
         Value::Integer(n) => Ok(n.to_string()),
         Value::Float(f) => Ok(f.to_string()),
-        Value::String(s) => Ok(format!(
-            "\"{}\"",
-            s.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-        )),
+        Value::String(s) => {
+            let mut out = String::with_capacity(s.len() + 2);
+            out.push('"');
+            for ch in s.chars() {
+                match ch {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    '\u{08}' => out.push_str("\\b"),
+                    '\u{0C}' => out.push_str("\\f"),
+                    c if (c as u32) < 0x20 => {
+                        out.push_str(&format!("\\u{:04x}", c as u32));
+                    }
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+            Ok(out)
+        }
         Value::List(items) => value_list_to_json(items),
         Value::Dict(map) => {
             let parts = map
@@ -299,7 +314,7 @@ fn value_list_to_json(items: &[Value]) -> Result<String, String> {
     Ok(format!("[{}]", parts.join(",")))
 }
 
-fn json_to_value(text: &str) -> Result<Value, String> {
+pub(crate) fn json_to_value(text: &str) -> Result<Value, String> {
     let mut parser = JsonParser {
         bytes: text.as_bytes(),
         pos: 0,
@@ -350,28 +365,82 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    fn parse_hex4(&mut self) -> Result<u16, String> {
+        let slice = self
+            .bytes
+            .get(self.pos..self.pos + 4)
+            .ok_or("incomplete \\uXXXX escape in JSON string")?;
+        let s = std::str::from_utf8(slice).map_err(|_| "invalid UTF-8 in \\uXXXX escape")?;
+        let code =
+            u16::from_str_radix(s, 16).map_err(|_| format!("invalid \\uXXXX escape '\\u{s}'"))?;
+        self.pos += 4;
+        Ok(code)
+    }
+
     fn parse_string(&mut self) -> Result<String, String> {
         self.pos += 1;
         let mut out = String::new();
+        let mut raw_start = self.pos;
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
-            self.pos += 1;
             match b {
-                b'"' => return Ok(out),
+                b'"' => {
+                    let chunk = std::str::from_utf8(&self.bytes[raw_start..self.pos])
+                        .map_err(|_| "invalid UTF-8 in JSON string")?;
+                    out.push_str(chunk);
+                    self.pos += 1;
+                    return Ok(out);
+                }
                 b'\\' => {
+                    let chunk = std::str::from_utf8(&self.bytes[raw_start..self.pos])
+                        .map_err(|_| "invalid UTF-8 in JSON string")?;
+                    out.push_str(chunk);
+                    self.pos += 1;
                     let esc = *self.bytes.get(self.pos).ok_or("unterminated JSON escape")?;
                     self.pos += 1;
                     match esc {
                         b'"' => out.push('"'),
                         b'\\' => out.push('\\'),
                         b'/' => out.push('/'),
+                        b'b' => out.push('\u{08}'),
+                        b'f' => out.push('\u{0C}'),
                         b'n' => out.push('\n'),
                         b'r' => out.push('\r'),
                         b't' => out.push('\t'),
-                        _ => out.push(esc as char),
+                        b'u' => {
+                            let unit = self.parse_hex4()?;
+                            if (0xD800..=0xDBFF).contains(&unit) {
+                                if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                    return Err("unpaired high surrogate in JSON string".to_string());
+                                }
+                                self.pos += 2;
+                                let low = self.parse_hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err("invalid low surrogate in JSON string".to_string());
+                                }
+                                let codepoint = 0x10000
+                                    + (((unit as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                                let ch = char::from_u32(codepoint)
+                                    .ok_or("invalid Unicode scalar from surrogate pair")?;
+                                out.push(ch);
+                            } else if (0xDC00..=0xDFFF).contains(&unit) {
+                                return Err("unpaired low surrogate in JSON string".to_string());
+                            } else {
+                                let ch = char::from_u32(unit as u32)
+                                    .ok_or("invalid Unicode scalar in JSON string")?;
+                                out.push(ch);
+                            }
+                        }
+                        _ => return Err(format!("invalid JSON escape '\\{}'", esc as char)),
                     }
+                    raw_start = self.pos;
                 }
-                _ => out.push(b as char),
+                c if c < 0x20 => {
+                    return Err("unescaped control character in JSON string".to_string());
+                }
+                _ => {
+                    self.pos += 1;
+                }
             }
         }
         Err("unterminated JSON string".to_string())

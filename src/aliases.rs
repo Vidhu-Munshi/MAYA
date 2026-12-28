@@ -4,7 +4,7 @@ pub(crate) fn resolve_keyword(word: &str) -> Option<TokenKind> {
     match word {
         "import" | "आयातय" => Some(TokenKind::Import),
         "from" | "से" => Some(TokenKind::From),
-        "as" | "जैसे" | "नाम" => Some(TokenKind::As),
+        "as" | "जैसे" => Some(TokenKind::As),
         "def" | "फलनम्" | "फलन" => Some(TokenKind::Def),
         "return" | "प्रत्यर्पय" | "वापस" => Some(TokenKind::Return),
         "if" | "यदि" => Some(TokenKind::If),

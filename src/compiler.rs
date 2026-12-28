@@ -278,13 +278,12 @@ fn compile_expr(expr: &Expr, chunk: &mut Chunk) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn execute(chunk: &Chunk, max_steps: usize) -> Result<String, String> {
+pub(crate) fn execute_into(chunk: &Chunk, max_steps: usize, output: &mut String) -> Result<(), String> {
     let mut globals: HashMap<String, Value> = HashMap::new();
     let mut top_locals: HashMap<String, Value> = HashMap::new();
-    let mut output = String::new();
     let mut steps = 0;
-    exec_code(&chunk.code, &chunk.functions, &mut globals, &mut top_locals, &mut output, &mut steps, max_steps, 0)?;
-    Ok(output)
+    exec_code(&chunk.code, &chunk.functions, &mut globals, &mut top_locals, output, &mut steps, max_steps, 0)?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

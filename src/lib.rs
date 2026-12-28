@@ -23,8 +23,7 @@ pub(crate) use lexer::{is_reserved_keyword, TokenKind, RESERVED_KEYWORDS};
 
 #[cfg(test)]
 pub(crate) fn run(source: &str) -> Result<String, String> {
-    let program = Parser::new(lex(source)?).parse()?;
-    execute_program(program, None, &RuntimeConfig::default())
+    run_source(source, &RuntimeConfig::default())
 }
 
 pub fn compile_source(source: &str) -> Result<compiler::Chunk, String> {
@@ -33,13 +32,31 @@ pub fn compile_source(source: &str) -> Result<compiler::Chunk, String> {
 }
 
 pub fn run_vm(source: &str, config: &RuntimeConfig) -> Result<String, String> {
-    let chunk = compile_source(source)?;
-    compiler::execute(&chunk, config.max_steps)
+    let (output, result) = run_vm_with_output(source, config);
+    result.map(|()| output)
+}
+
+pub fn run_vm_with_output(source: &str, config: &RuntimeConfig) -> (String, Result<(), String>) {
+    let chunk = match compile_source(source) {
+        Ok(chunk) => chunk,
+        Err(err) => return (String::new(), Err(err)),
+    };
+    let mut output = String::new();
+    let res = compiler::execute_into(&chunk, config.max_steps, &mut output);
+    (output, res)
 }
 
 pub fn run_source(source: &str, config: &RuntimeConfig) -> Result<String, String> {
-    let program = Parser::new(lex(source)?).parse()?;
-    execute_program(program, None, config)
+    let (output, result) = run_source_with_output(source, config);
+    result.map(|()| output)
+}
+
+pub fn run_source_with_output(source: &str, config: &RuntimeConfig) -> (String, Result<(), String>) {
+    let program = match lex(source).and_then(|t| Parser::new(t).parse()) {
+        Ok(program) => program,
+        Err(err) => return (String::new(), Err(err)),
+    };
+    execute_program_with_output(program, None, config)
 }
 
 pub fn run_file(path: &Path, source: &str) -> Result<String, String> {
@@ -51,29 +68,76 @@ pub fn run_file_with_config(
     source: &str,
     config: &RuntimeConfig,
 ) -> Result<String, String> {
-    let program = Parser::new(lex(source)?).parse()?;
-    let project_root = path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .canonicalize()
-        .map_err(|error| format!("cannot resolve project directory: {error}"))?;
-    execute_program(program, Some(&project_root), config)
+    let (output, result) = run_file_with_output(path, source, config);
+    result.map(|()| output)
 }
 
-fn execute_program(
+pub fn run_file_with_output(
+    path: &Path,
+    source: &str,
+    config: &RuntimeConfig,
+) -> (String, Result<(), String>) {
+    let program = match lex(source).and_then(|t| Parser::new(t).parse()) {
+        Ok(program) => program,
+        Err(err) => return (String::new(), Err(err)),
+    };
+    let project_root = match path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve project directory: {error}"))
+    {
+        Ok(root) => root,
+        Err(err) => return (String::new(), Err(err)),
+    };
+    execute_program_with_output(program, Some(&project_root), config)
+}
+
+fn execute_program_with_output(
     program: Program,
     project_root: Option<&Path>,
     config: &RuntimeConfig,
-) -> Result<String, String> {
+) -> (String, Result<(), String>) {
+    match prepare_runtime(program, project_root, config) {
+        Err(err) => (String::new(), Err(err)),
+        Ok((mut runtime, statements, entry_point)) => {
+            let mut variables = Variables::new();
+            let result = if let Some(entry_point) = entry_point {
+                runtime.execute_entry(&entry_point, &mut variables)
+            } else {
+                match runtime.execute_statements(&statements, &mut variables) {
+                    Ok(Some(ControlFlow::Return(_))) => {
+                        Err("return cannot be used outside a function".to_string())
+                    }
+                    Ok(Some(ControlFlow::Break)) => {
+                        Err("'break' cannot be used outside a loop".to_string())
+                    }
+                    Ok(Some(ControlFlow::Continue)) => {
+                        Err("'continue' cannot be used outside a loop".to_string())
+                    }
+                    Ok(None) => Ok(()),
+                    Err(err) => Err(err),
+                }
+            };
+            (runtime.output, result)
+        }
+    }
+}
+
+fn prepare_runtime(
+    program: Program,
+    project_root: Option<&Path>,
+    config: &RuntimeConfig,
+) -> Result<(Runtime, Vec<parser::Stmt>, Option<String>), String> {
     let Program {
         imports,
         mut functions,
-        classes,
-        interfaces,
+        mut classes,
+        mut interfaces,
         statements,
         entry_point,
     } = program;
-    validate_classes(&classes, &interfaces)?;
     for function in functions.values_mut() {
         function.module = None;
     }
@@ -89,6 +153,8 @@ fn execute_program(
             project_root,
             config.max_imported_modules,
             &mut functions,
+            &mut classes,
+            &mut interfaces,
             &mut modules,
             &mut loaded_modules,
             &mut loading_modules,
@@ -127,23 +193,9 @@ fn execute_program(
         }
     }
 
-    let mut runtime = Runtime::new(functions, classes, modules, aliases, imported_symbols, config);
-    let mut variables = Variables::new();
-    if let Some(entry_point) = entry_point {
-        runtime.execute_entry(&entry_point, &mut variables)?;
-        return Ok(runtime.output);
-    }
-    match runtime.execute_statements(&statements, &mut variables)? {
-        Some(ControlFlow::Return(_)) => {
-            return Err("return cannot be used outside a function".to_string())
-        }
-        Some(ControlFlow::Break) => return Err("'break' cannot be used outside a loop".to_string()),
-        Some(ControlFlow::Continue) => {
-            return Err("'continue' cannot be used outside a loop".to_string())
-        }
-        None => {}
-    }
-    Ok(runtime.output)
+    validate_classes(&classes, &interfaces)?;
+    let runtime = Runtime::new(functions, classes, modules, aliases, imported_symbols, config);
+    Ok((runtime, statements, entry_point))
 }
 
 fn validate_classes(
@@ -191,11 +243,14 @@ fn validate_classes(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load_module(
     module: &str,
     project_root: Option<&Path>,
     max_imported_modules: usize,
     functions: &mut HashMap<String, Function>,
+    classes: &mut HashMap<String, parser::ClassDecl>,
+    interfaces: &mut HashMap<String, parser::InterfaceDecl>,
     modules: &mut HashSet<String>,
     loaded_modules: &mut HashSet<String>,
     loading_modules: &mut HashSet<String>,
@@ -245,10 +300,22 @@ fn load_module(
                 project_root,
                 max_imported_modules,
                 functions,
+                classes,
+                interfaces,
                 modules,
                 loaded_modules,
                 loading_modules,
             )?;
+        }
+        for (name, iface) in imported.interfaces {
+            if interfaces.insert(name.clone(), iface).is_some() {
+                return Err(format!("interface '{name}' is already defined"));
+            }
+        }
+        for (name, class_decl) in imported.classes {
+            if classes.insert(name.clone(), class_decl).is_some() {
+                return Err(format!("class '{name}' is already defined"));
+            }
         }
         for (name, mut function) in imported.functions {
             let qualified_name = format!("{module}.{name}");

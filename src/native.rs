@@ -6,7 +6,7 @@ use crate::value::{
 pub(crate) fn truthy(value: Value) -> Result<bool, String> {
     match value {
         Value::Boolean(value) => Ok(value),
-        _ => Err("while condition must be a boolean".to_string()),
+        _ => Err("condition must be a boolean".to_string()),
     }
 }
 

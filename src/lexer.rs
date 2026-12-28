@@ -109,10 +109,57 @@ pub(crate) fn is_reserved_keyword(word: &str) -> bool {
     RESERVED_KEYWORDS.contains(&word)
 }
 
+fn to_ascii_digit(ch: char) -> Option<char> {
+    if ch.is_ascii_digit() {
+        Some(ch)
+    } else if ('\u{0966}'..='\u{096F}').contains(&ch) {
+        char::from_u32(('0' as u32) + (ch as u32 - 0x0966))
+    } else {
+        None
+    }
+}
+
 fn is_unicode_identifier_part(ch: char) -> bool {
-    ch == '_' || ch.is_alphabetic() || ch.is_alphanumeric()
+    if matches!(ch, '\u{0964}' | '\u{0965}') {
+        return false;
+    }
+    ch == '_'
+        || ch == '\u{200C}'
+        || ch == '\u{200D}'
+        || ch.is_alphanumeric()
         || ('\u{0300}'..='\u{036f}').contains(&ch)
         || ('\u{0900}'..='\u{109f}').contains(&ch)
+}
+
+fn is_unicode_identifier_start(ch: char) -> bool {
+    !matches!(ch, '\u{200C}' | '\u{200D}') && is_unicode_identifier_part(ch)
+}
+
+fn normalize_nukta(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut chars = name.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if chars.peek() == Some(&'\u{093C}') {
+            let precomposed = match ch {
+                '\u{0915}' => Some('\u{0958}'), // क़
+                '\u{0916}' => Some('\u{0959}'), // ख़
+                '\u{0917}' => Some('\u{095A}'), // ग़
+                '\u{091C}' => Some('\u{095B}'), // ज़
+                '\u{0921}' => Some('\u{095C}'), // ड़
+                '\u{0922}' => Some('\u{095D}'), // ढ़
+                '\u{092B}' => Some('\u{095E}'), // फ़
+                '\u{092F}' => Some('\u{095F}'), // य़
+                _ => None,
+            };
+            if let Some(p) = precomposed {
+                chars.next();
+                out.push(p);
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -183,6 +230,7 @@ pub(crate) struct Token {
 }
 
 pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
+    let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
     let mut tokens = Vec::new();
 
     for (line_index, line) in source.lines().enumerate() {
@@ -262,7 +310,7 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
                 ',' => Some(TokenKind::Comma),
                 '.' => Some(TokenKind::Dot),
                 ':' => Some(TokenKind::Colon),
-                ';' => Some(TokenKind::Semicolon),
+                ';' | '।' => Some(TokenKind::Semicolon),
                 '=' if chars.get(i + 1) == Some(&'=') => {
                     i += 1;
                     Some(TokenKind::EqualEqual)
@@ -296,35 +344,48 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
                 continue;
             }
 
-            if ch.is_ascii_digit() {
-                let start = i;
-                while i < chars.len() && chars[i].is_ascii_digit() {
+            if let Some(first_digit) = to_ascii_digit(ch) {
+                let mut text = String::new();
+                text.push(first_digit);
+                i += 1;
+                while let Some(d) = chars.get(i).and_then(|&c| to_ascii_digit(c)) {
+                    text.push(d);
                     i += 1;
                 }
                 let mut is_float = false;
                 if chars.get(i) == Some(&'.')
-                    && chars.get(i + 1).is_some_and(|next| next.is_ascii_digit())
+                    && chars.get(i + 1).is_some_and(|&next| to_ascii_digit(next).is_some())
                 {
                     is_float = true;
+                    text.push('.');
                     i += 1;
-                    while i < chars.len() && chars[i].is_ascii_digit() {
+                    while let Some(d) = chars.get(i).and_then(|&c| to_ascii_digit(c)) {
+                        text.push(d);
                         i += 1;
                     }
                 }
                 if matches!(chars.get(i), Some('e' | 'E')) {
                     let mut exp = i + 1;
-                    if matches!(chars.get(exp), Some('+' | '-')) {
-                        exp += 1;
-                    }
-                    if chars.get(exp).is_some_and(|next| next.is_ascii_digit()) {
+                    let sign = match chars.get(exp) {
+                        Some(&s @ ('+' | '-')) => {
+                            exp += 1;
+                            Some(s)
+                        }
+                        _ => None,
+                    };
+                    if chars.get(exp).is_some_and(|&next| to_ascii_digit(next).is_some()) {
                         is_float = true;
-                        i = exp + 1;
-                        while i < chars.len() && chars[i].is_ascii_digit() {
+                        text.push('e');
+                        if let Some(s) = sign {
+                            text.push(s);
+                        }
+                        i = exp;
+                        while let Some(d) = chars.get(i).and_then(|&c| to_ascii_digit(c)) {
+                            text.push(d);
                             i += 1;
                         }
                     }
                 }
-                let text: String = chars[start..i].iter().collect();
                 if is_float {
                     let number = text.parse::<f64>().map_err(|_| {
                         format!("line {line_number}, column {column}: invalid float")
@@ -352,20 +413,21 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
                 continue;
             }
 
-            if is_unicode_identifier_part(ch) {
+            if is_unicode_identifier_start(ch) {
                 let start = i;
                 i += 1;
                 while i < chars.len() && is_unicode_identifier_part(chars[i]) {
                     i += 1;
                 }
-                let mut name: String = chars[start..i].iter().collect();
+                let raw: String = chars[start..i].iter().collect();
+                let mut name = normalize_nukta(&raw);
                 if name == "non"
-                    && chars.get(i..).map_or(false, |suffix| {
+                    && chars.get(i..).is_some_and(|suffix| {
                         suffix.starts_with(&['-', 's', 'e', 'a', 'l', 'e', 'd'])
                     })
                     && chars
                         .get(i + 7)
-                        .map_or(true, |next| !next.is_alphanumeric() && *next != '_')
+                        .is_none_or(|next| !next.is_alphanumeric() && *next != '_')
                 {
                     name.push_str("-sealed");
                     i += 7;

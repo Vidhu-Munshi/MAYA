@@ -4,7 +4,7 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::process;
 
-use maya::{compile_source, run_file_with_config, run_source, run_vm, RuntimeConfig};
+use maya::{compile_source, run_file_with_output, run_source_with_output, run_vm_with_output, RuntimeConfig};
 
 fn main() {
     let mut args = env::args();
@@ -43,9 +43,10 @@ fn main() {
             if matches!(trimmed, "exit" | "quit") {
                 break;
             }
-            match run_source(trimmed, &config) {
-                Ok(output) => print!("{output}"),
-                Err(error) => eprintln!("{error}"),
+            let (output, result) = run_source_with_output(trimmed, &config);
+            print!("{output}");
+            if let Err(error) = result {
+                eprintln!("{error}");
             }
         }
         return;
@@ -58,16 +59,17 @@ fn main() {
             process::exit(1);
         }
     };
-    let result = match mode {
-        "bytecode" => compile_source(&source).map(|chunk| chunk.disassemble()),
-        "vm" => run_vm(&source, &config),
-        _ => run_file_with_config(Path::new(&path), &source, &config),
+    let (output, result) = match mode {
+        "bytecode" => match compile_source(&source) {
+            Ok(chunk) => (chunk.disassemble(), Ok(())),
+            Err(error) => (String::new(), Err(error)),
+        },
+        "vm" => run_vm_with_output(&source, &config),
+        _ => run_file_with_output(Path::new(&path), &source, &config),
     };
-    match result {
-        Ok(output) => print!("{output}"),
-        Err(error) => {
-            eprintln!("{error}");
-            process::exit(1);
-        }
+    print!("{output}");
+    if let Err(error) = result {
+        eprintln!("{error}");
+        process::exit(1);
     }
 }

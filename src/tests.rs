@@ -132,7 +132,7 @@ fn rejects_loop_control_outside_loops() {
 #[test]
 fn runs_hindi_import_and_numpy_aliases() {
     assert_eq!(
-        run(r#"आयातय संख्याजाल नाम एनपी;
+        run(r#"आयातय संख्याजाल जैसे एनपी;
 शून्य मुख्य() {
     मान = एनपी.सरणि([1, 2, 3]);
     दर्शय(एनपी.योग(मान));
@@ -262,6 +262,33 @@ fn runs_functions_in_parallel_threads() {
 }
 
 #[test]
+fn thread_parallel_shares_step_limit_and_caps_nesting_and_count() {
+    let recursive = r#"
+        import thread;
+        def boom() { return thread.parallel(["boom"]); }
+        print(boom());
+    "#;
+    let err = run(recursive).unwrap_err();
+    assert!(
+        err.contains("thread nesting depth") || err.contains("statement limit"),
+        "unexpected error: {err}"
+    );
+
+    let too_many = r#"
+        import thread;
+        def noop() { return 1; }
+        print(thread.parallel(["noop", "noop", "noop"]));
+    "#;
+    let config = crate::RuntimeConfig {
+        max_threads: 2,
+        ..crate::RuntimeConfig::default()
+    };
+    assert!(crate::run_source(too_many, &config)
+        .unwrap_err()
+        .contains("maximum thread count"));
+}
+
+#[test]
 fn runs_neural_network_and_env_packages() {
     let source = r#"
         import nn;
@@ -278,7 +305,7 @@ fn runs_neural_network_and_env_packages() {
         ..crate::RuntimeConfig::default()
     };
     let out = crate::run_source(source, &config).unwrap();
-    assert!(out.starts_with("0\n[8]\n["));
+    assert!(out.starts_with("0\n[9]\n["));
     assert!(out.ends_with("ok\n"));
 }
 
@@ -288,6 +315,12 @@ fn blocks_external_interop_in_sandbox_and_checks_explicit_types() {
         .unwrap_err()
         .contains("disabled in sandbox mode"));
     assert!(run(r#"import env; env.set("X", "1");"#)
+        .unwrap_err()
+        .contains("disabled in sandbox mode"));
+    assert!(run(r#"import env; print(env.get("PATH"));"#)
+        .unwrap_err()
+        .contains("disabled in sandbox mode"));
+    assert!(run(r#"import env; print(env.exists("PATH"));"#)
         .unwrap_err()
         .contains("disabled in sandbox mode"));
     let typed = r#"
@@ -369,6 +402,118 @@ fn supports_inheritance_access_modifiers_and_interfaces() {
 }
 
 #[test]
+fn non_boolean_if_condition_reports_accurate_message() {
+    let err = run("यदि (1) { दर्शय(1); }").unwrap_err();
+    assert_eq!(err, "condition must be a boolean");
+}
+
+#[test]
+fn supports_devanagari_digits_danda_bom_zwj_zwnj_and_nukta_normalization() {
+    let source = "\u{FEFF}मान = १२३ + ४.५।\nदर्शय(मान)।\n";
+    assert_eq!(run(source).unwrap(), "127.5\n");
+
+    // Precomposed ड़ (\u{095C}) vs decomposed ड + ़ (\u{0921}\u{093C})
+    let nukta = "ब\u{095C}ा = 42।\nदर्शय(ब\u{0921}\u{093C}ा)।\n";
+    assert_eq!(run(nukta).unwrap(), "42\n");
+
+    // Precomposed ढ़ (\u{095D}) vs decomposed ढ + ़ (\u{0922}\u{093C})
+    let nukta_dha = "प\u{095D}ाई = 9।\nदर्शय(प\u{0922}\u{093C}ाई)।\n";
+    assert_eq!(run(nukta_dha).unwrap(), "9\n");
+
+    // ZWJ / ZWNJ in identifiers
+    let zw = "अ\u{200D}ब = 1।\nक\u{200C}ख = 2।\nदर्शय(अ\u{200D}ब + क\u{200C}ख)।\n";
+    assert_eq!(run(zw).unwrap(), "3\n");
+}
+
+#[test]
+fn rejects_deeply_nested_brackets_without_stack_overflow() {
+    let nested_lists = format!("let x = {}1{};", "[".repeat(200), "]".repeat(200));
+    let nested_list_error = run(&nested_lists).unwrap_err();
+    assert!(
+        nested_list_error.contains("maximum nesting depth"),
+        "unexpected nested-list error: {nested_list_error}"
+    );
+    let nested_parens = format!("let x = {}1{};", "(".repeat(200), ")".repeat(200));
+    assert!(run(&nested_parens)
+        .unwrap_err()
+        .contains("maximum nesting depth"));
+    let nested_blocks = format!("{}print(1);{}", "if (true) {".repeat(200), "}".repeat(200));
+    assert!(run(&nested_blocks)
+        .unwrap_err()
+        .contains("maximum nesting depth"));
+}
+
+#[test]
+fn json_roundtrips_hindi_escapes_surrogates_and_utf8() {
+    use crate::interop::{json_to_value, value_to_json};
+    use crate::value::Value;
+
+    assert_eq!(
+        json_to_value(r#""\u0939\u093f\u0902\u0926\u0940""#).unwrap(),
+        Value::String("हिंदी".to_string())
+    );
+    assert_eq!(
+        json_to_value(r#""\uD83D\uDE00""#).unwrap(),
+        Value::String("😀".to_string())
+    );
+    assert_eq!(
+        json_to_value("\"नमस्ते\tदुनिया\"").unwrap_err(),
+        "unescaped control character in JSON string"
+    );
+    assert_eq!(
+        json_to_value(r#""नमस्ते\tदुनिया""#).unwrap(),
+        Value::String("नमस्ते\tदुनिया".to_string())
+    );
+    let encoded = value_to_json(&Value::String("a\tb\rc\nd\u{08}\u{0C}\u{01}".to_string())).unwrap();
+    assert_eq!(encoded, r#""a\tb\rc\nd\b\f\u0001""#);
+    assert_eq!(
+        json_to_value(&encoded).unwrap(),
+        Value::String("a\tb\rc\nd\u{08}\u{0C}\u{01}".to_string())
+    );
+}
+
+#[test]
+fn loads_classes_and_interfaces_from_imported_module() {
+    let dir = std::env::temp_dir().join("maya_test_imported_class");
+    let _ = std::fs::create_dir_all(&dir);
+    let mod_path = dir.join("shapes.maya");
+    std::fs::write(
+        &mod_path,
+        "interface HasVal { def val(): int; }\nclass Box implements HasVal { def init(v: int) { this.v = v; } def val(): int { return this.v; } }\n",
+    )
+    .unwrap();
+    let main_path = dir.join("main.maya");
+    let source = "import shapes;\nb = new Box(7);\nprint(b.val());\n";
+    let out = run_file(&main_path, source).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(out, "7\n");
+}
+
+#[test]
+fn preserves_output_printed_before_runtime_error() {
+    let (out, res) =
+        crate::run_source_with_output("print(\"before\"); x = 1 / 0;", &crate::RuntimeConfig::default());
+    assert_eq!(out, "before\n");
+    assert!(res.unwrap_err().contains("division by zero"));
+
+    let (vm_out, vm_res) =
+        crate::run_vm_with_output("print(\"vm_before\"); x = 1 / 0;", &crate::RuntimeConfig::default());
+    assert_eq!(vm_out, "vm_before\n");
+    assert!(vm_res.unwrap_err().contains("division by zero"));
+}
+
+#[test]
+fn naam_can_be_used_as_variable() {
+    assert_eq!(run(r#"नाम = "विधु"; दर्शय(नाम);"#).unwrap(), "विधु\n");
+}
+
+#[test]
+fn run_file_handles_bare_filename_without_dot_slash() {
+    let out = run_file(std::path::Path::new("test.maya"), "print(1);").unwrap();
+    assert_eq!(out, "1\n");
+}
+
+#[test]
 fn supports_super_calls_and_private_fields() {
     let source = r#"
         class Base {
@@ -401,17 +546,17 @@ fn supports_super_calls_and_private_fields() {
 #[test]
 fn compiles_and_executes_bytecode_on_vm() {
     let source = r#"
-        def double(n: int): int { return n * 2; }
+        def twice(n: int): int { return n * 2; }
         total = 0;
         for (i = 0; i < 5; i = i + 1) {
             if (i == 2) { continue; }
             total = total + i;
         }
-        print(1 + 2, double(total));
+        print(1 + 2, twice(total));
     "#;
     let chunk = crate::compile_source(source).unwrap();
     assert!(chunk.disassemble().contains("Push(Integer(3))"));
-    assert!(chunk.disassemble().contains("fn double(n):"));
+    assert!(chunk.disassemble().contains("fn twice(n):"));
     let out = crate::run_vm(source, &crate::RuntimeConfig::default()).unwrap();
     assert_eq!(out, "3 16\n");
 }

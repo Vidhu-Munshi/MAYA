@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as FmtWrite;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::native::{
@@ -29,6 +30,8 @@ pub struct RuntimeConfig {
     pub max_steps: usize,
     pub max_call_depth: usize,
     pub max_imported_modules: usize,
+    pub max_threads: usize,
+    pub max_thread_depth: usize,
     pub allow_interop: bool,
 }
 
@@ -38,6 +41,8 @@ impl Default for RuntimeConfig {
             max_steps: 100_000,
             max_call_depth: 64,
             max_imported_modules: 256,
+            max_threads: 16,
+            max_thread_depth: 4,
             allow_interop: false,
         }
     }
@@ -49,6 +54,8 @@ impl RuntimeConfig {
             max_steps: usize::MAX,
             max_call_depth: 1024,
             max_imported_modules: usize::MAX,
+            max_threads: 64,
+            max_thread_depth: 8,
             allow_interop: true,
         }
     }
@@ -63,9 +70,13 @@ pub(crate) struct Runtime {
     module_stack: Vec<Option<String>>,
     current_class: Option<String>,
     pub(crate) output: String,
-    steps_left: usize,
+    steps_left: Arc<AtomicUsize>,
     max_steps: usize,
     max_call_depth: usize,
+    max_threads: usize,
+    max_thread_depth: usize,
+    active_threads: Arc<AtomicUsize>,
+    thread_depth: usize,
     allow_interop: bool,
     call_depth: usize,
 }
@@ -94,11 +105,36 @@ impl Runtime {
             module_stack: Vec::new(),
             current_class: None,
             output: String::new(),
-            steps_left: config.max_steps,
+            steps_left: Arc::new(AtomicUsize::new(config.max_steps)),
             max_steps: config.max_steps,
             max_call_depth: config.max_call_depth,
+            max_threads: config.max_threads,
+            max_thread_depth: config.max_thread_depth,
+            active_threads: Arc::new(AtomicUsize::new(0)),
+            thread_depth: 0,
             allow_interop: config.allow_interop,
             call_depth: 0,
+        }
+    }
+
+    fn consume_step(&self) -> Result<(), String> {
+        let mut current = self.steps_left.load(Ordering::Relaxed);
+        loop {
+            let Some(next) = current.checked_sub(1) else {
+                return Err(format!(
+                    "execution stopped after reaching the {}-statement limit",
+                    self.max_steps
+                ));
+            };
+            match self.steps_left.compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(actual) => current = actual,
+            }
         }
     }
 
@@ -133,13 +169,7 @@ impl Runtime {
         variables: &mut Variables,
     ) -> Result<Option<ControlFlow>, String> {
         for statement in statements {
-            if self.steps_left == 0 {
-                return Err(format!(
-                    "execution stopped after reaching the {}-statement limit",
-                    self.max_steps
-                ));
-            }
-            self.steps_left -= 1;
+            self.consume_step()?;
 
             match statement {
                 Stmt::Let(name, expr) => {
@@ -212,17 +242,11 @@ impl Runtime {
                     body,
                 } => {
                     variables.push_scope();
-                    let loop_result = (|| {
+                    let loop_result: Result<Option<ControlFlow>, String> = (|| {
                         let initial_value = self.evaluate(&initializer.1, variables)?;
                         variables.declare(&initializer.0, initial_value);
                         while truthy(self.evaluate(condition, variables)?)? {
-                            if self.steps_left == 0 {
-                                return Err(format!(
-                                    "execution stopped after reaching the {}-statement limit",
-                                    self.max_steps
-                                ));
-                            }
-                            self.steps_left -= 1;
+                            self.consume_step()?;
                             variables.push_scope();
                             let result = self.execute_statements(body, variables);
                             variables.pop_scope();
@@ -559,8 +583,10 @@ impl Runtime {
         match module {
             "nn" | "maya.nn" => crate::nn::call_nn(member, values),
             "env" | "maya.env" => {
-                if member == "set" && !self.allow_interop {
-                    return Err("env.set is disabled in sandbox mode (pass --allow-interop or --unrestricted)".to_string());
+                if !self.allow_interop {
+                    return Err(format!(
+                        "'env.{member}' is disabled in sandbox mode (pass --allow-interop or --unrestricted)"
+                    ));
                 }
                 crate::interop::call_env(member, values)
             }
@@ -589,6 +615,31 @@ impl Runtime {
                         _ => Err("thread.parallel expects a list of function name strings".to_string()),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
+                if self.thread_depth >= self.max_thread_depth {
+                    return Err(format!(
+                        "maximum thread nesting depth ({}) exceeded",
+                        self.max_thread_depth
+                    ));
+                }
+                let spawn_count = names.len();
+                let mut active = self.active_threads.load(Ordering::Relaxed);
+                loop {
+                    let Some(next) = active.checked_add(spawn_count).filter(|&n| n <= self.max_threads) else {
+                        return Err(format!(
+                            "maximum thread count ({}) exceeded",
+                            self.max_threads
+                        ));
+                    };
+                    match self.active_threads.compare_exchange_weak(
+                        active,
+                        next,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    ) {
+                        Ok(_) => break,
+                        Err(actual) => active = actual,
+                    }
+                }
                 let outputs = std::thread::scope(|scope| {
                     let handles: Vec<_> = names
                         .into_iter()
@@ -598,8 +649,13 @@ impl Runtime {
                             let modules = self.modules.clone();
                             let aliases = self.aliases.clone();
                             let imported_symbols = self.imported_symbols.clone();
+                            let steps_left = Arc::clone(&self.steps_left);
                             let max_steps = self.max_steps;
                             let max_call_depth = self.max_call_depth;
+                            let max_threads = self.max_threads;
+                            let max_thread_depth = self.max_thread_depth;
+                            let active_threads = Arc::clone(&self.active_threads);
+                            let thread_depth = self.thread_depth + 1;
                             let allow_interop = self.allow_interop;
                             scope.spawn(move || -> Result<(Value, String), String> {
                                 let mut worker = Runtime {
@@ -611,9 +667,13 @@ impl Runtime {
                                     module_stack: Vec::new(),
                                     current_class: None,
                                     output: String::new(),
-                                    steps_left: max_steps,
+                                    steps_left,
                                     max_steps,
                                     max_call_depth,
+                                    max_threads,
+                                    max_thread_depth,
+                                    active_threads,
+                                    thread_depth,
                                     allow_interop,
                                     call_depth: 0,
                                 };
@@ -631,7 +691,9 @@ impl Runtime {
                                 .map_err(|_| "worker thread panicked".to_string())?
                         })
                         .collect::<Result<Vec<_>, String>>()
-                })?;
+                });
+                self.active_threads.fetch_sub(spawn_count, Ordering::Relaxed);
+                let outputs = outputs?;
                 let mut results = Vec::with_capacity(outputs.len());
                 for (value, worker_out) in outputs {
                     self.output.push_str(&worker_out);
