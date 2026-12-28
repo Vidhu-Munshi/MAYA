@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as FmtWrite;
 
-use crate::native::{builtin_len, evaluate_binary, truthy};
+use crate::native::{call_builtin_fn, evaluate_binary, truthy};
 use crate::parser::{BinaryOp, Expr, Program, SpannedStmt, Stmt, ValueType};
 use crate::runtime::{assign_nested_index, value_matches_type, with_line};
 use crate::value::Value;
@@ -471,8 +471,8 @@ pub(crate) fn execute_into(
             OpCode::Call(name, argc) => (|| {
                 let start = stack.len().checked_sub(argc).ok_or("VM stack underflow")?;
                 let args = stack.split_off(start);
-                if matches!(name.as_str(), "len" | "लंबाई") {
-                    stack.push(builtin_len(&args)?);
+                if let Some(result) = call_builtin_fn(&name, &args) {
+                    stack.push(result?);
                     return Ok(());
                 }
                 if depth >= 256 {

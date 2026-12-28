@@ -137,6 +137,11 @@ pub fn translate_error_hi(message: &str) -> String {
         "integer overflow" => "पूर्णांक सीमा से बाहर हो गया".to_string(),
         "list index must be an integer" => "सूची सूचकांक पूर्णांक होना चाहिए".to_string(),
         "list index must not be negative" => "सूची सूचकांक ऋणात्मक नहीं हो सकता".to_string(),
+        "unary '-' requires a number" => "ऋणात्मक '-' के लिए संख्या चाहिए".to_string(),
+        "operator cannot be used with these value types" => {
+            "यह ऑपरेटर इन प्रकारों के साथ उपयोग नहीं किया जा सकता".to_string()
+        }
+        "floating-point result is out of range" => "दशमलव परिणाम सीमा से बाहर है".to_string(),
         s if s.starts_with("undefined variable '") && s.ends_with('\'') => {
             let name = &s["undefined variable '".len()..s.len() - 1];
             format!("अपरिभाषित चर '{name}'")
@@ -152,6 +157,10 @@ pub fn translate_error_hi(message: &str) -> String {
         s if s.ends_with(" is not a list") => {
             let name = &s[..s.len() - " is not a list".len()];
             format!("{name} सूची नहीं है")
+        }
+        s if s.ends_with(" is private") => {
+            let name = &s[..s.len() - " is private".len()];
+            format!("{name} निजी (private) है")
         }
         s if s.starts_with("argument for '") && s.ends_with("' has the wrong type") => {
             let name = &s["argument for '".len()..s.len() - "' has the wrong type".len()];
@@ -170,8 +179,16 @@ pub fn translate_error_hi(message: &str) -> String {
         s if s.contains("statement limit") || s.contains("step limit") => {
             "अधिकतम कथन सीमा पूरी हो गई".to_string()
         }
+        s if s.contains("unterminated block comment") => {
+            "ब्लॉक टिप्पणी (/* ... */) बंद नहीं हुई".to_string()
+        }
+        s if s.contains("unterminated string") => "पाठ (string) बंद नहीं हुआ".to_string(),
         s if s.contains("expected ';'") => "अर्धविराम (';' या '।') अपेक्षित था".to_string(),
+        s if s.contains("expected '('") => "'(' अपेक्षित था".to_string(),
+        s if s.contains("expected ')'") => "')' अपेक्षित था".to_string(),
+        s if s.contains("expected '{'") => "'{' अपेक्षित था".to_string(),
         s if s.contains("expected '}'") => "'}' अपेक्षित था".to_string(),
+        s if s.contains("expected ']'") => "']' अपेक्षित था".to_string(),
         other => other.to_string(),
     };
     format!("{prefix}{body}")

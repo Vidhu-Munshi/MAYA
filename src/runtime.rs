@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::native::{
-    builtin_len, call_native_module, class_labels, classification_accuracy, evaluate_binary,
+    call_builtin_fn, call_native_module, class_labels, classification_accuracy, evaluate_binary,
     finite_float, gaussian_nb_probabilities, knn_predictions, linear_regression,
     logistic_probability, numeric_list, numeric_matrix, predict_row, train_gaussian_nb,
     train_logistic_regression, truthy,
@@ -565,8 +565,8 @@ impl Runtime {
             .map(|argument| self.evaluate(argument, caller_variables))
             .collect::<Result<Vec<_>, _>>()?;
 
-        if matches!(name, "len" | "लंबाई") {
-            return builtin_len(&values);
+        if let Some(result) = call_builtin_fn(name, &values) {
+            return result;
         }
 
         if let Some(symbol) = self.imported_symbols.get(name) {
@@ -660,9 +660,14 @@ impl Runtime {
             }
             Some(ControlFlow::Break) => Err("'break' cannot escape a function".to_string()),
             Some(ControlFlow::Continue) => Err("'continue' cannot escape a function".to_string()),
-            None => Err(format!(
-                "function '{name}' finished without returning a value"
-            )),
+            None => {
+                if let Some(expected) = function.return_type {
+                    if !value_matches_type(&Value::Null, expected) {
+                        return Err(format!("function '{name}' returned the wrong type"));
+                    }
+                }
+                Ok(Value::Null)
+            }
         }
     }
 
@@ -906,6 +911,15 @@ impl Runtime {
             .cloned()
             .ok_or_else(|| format!("undefined variable '{receiver_name}'"))?;
         match current {
+            Value::List(mut items) if matches!(method, "append" | "जोड़ो" | "जो\u{095C}ो") => {
+                if arguments.len() != 1 {
+                    return Err("append() expects one value".to_string());
+                }
+                items.push(arguments.into_iter().next().expect("one arg"));
+                let updated = Value::List(items);
+                variables.assign(receiver_name, updated.clone());
+                Ok(updated)
+            }
             Value::Object { ref class_name, .. } => {
                 let class_name = class_name.clone();
                 let method_fn = self

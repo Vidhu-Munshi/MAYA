@@ -195,7 +195,9 @@ pub(crate) enum TokenKind {
     True,
     False,
     Plus,
+    PlusEqual,
     Minus,
+    MinusEqual,
     Star,
     Slash,
     Percent,
@@ -232,12 +234,22 @@ pub(crate) struct Token {
 pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
     let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
     let mut tokens = Vec::new();
+    let mut in_block_comment = false;
 
     for (line_index, line) in source.lines().enumerate() {
         let line_number = line_index + 1;
         let chars: Vec<char> = line.chars().collect();
         let mut i = 0;
         while i < chars.len() {
+            if in_block_comment {
+                if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    in_block_comment = false;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
             let ch = chars[i];
             if ch.is_whitespace() {
                 i += 1;
@@ -245,6 +257,11 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
             }
             if ch == '#' || (ch == '/' && chars.get(i + 1) == Some(&'/')) {
                 break;
+            }
+            if ch == '/' && chars.get(i + 1) == Some(&'*') {
+                in_block_comment = true;
+                i += 2;
+                continue;
             }
 
             let column = i + 1;
@@ -288,7 +305,15 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
                 continue;
             }
             let single = match ch {
+                '+' if chars.get(i + 1) == Some(&'=') => {
+                    i += 1;
+                    Some(TokenKind::PlusEqual)
+                }
                 '+' => Some(TokenKind::Plus),
+                '-' if chars.get(i + 1) == Some(&'=') => {
+                    i += 1;
+                    Some(TokenKind::MinusEqual)
+                }
                 '-' => Some(TokenKind::Minus),
                 '*' => Some(TokenKind::Star),
                 '/' => Some(TokenKind::Slash),
@@ -454,6 +479,11 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
     }
 
     let last_line = source.lines().count().max(1);
+    if in_block_comment {
+        return Err(format!(
+            "line {last_line}, column 1: unterminated block comment"
+        ));
+    }
     tokens.push(Token {
         kind: TokenKind::Eof,
         line: last_line,

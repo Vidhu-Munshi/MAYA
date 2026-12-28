@@ -579,6 +579,18 @@ impl Parser {
                 self.consume(TokenKind::Semicolon, "expected ';' after field assignment")?;
                 Ok(Stmt::AssignMember(target, field, value))
             }
+            TokenKind::Identifier(name) if self.peek_next_is_compound_assign() => {
+                self.advance();
+                let op = match self.advance().kind {
+                    TokenKind::PlusEqual => BinaryOp::Add,
+                    TokenKind::MinusEqual => BinaryOp::Subtract,
+                    _ => unreachable!(),
+                };
+                let rhs = self.expression()?;
+                self.consume(TokenKind::Semicolon, "expected ';' after assignment")?;
+                let expr = Expr::Binary(Box::new(Expr::Variable(name.clone())), op, Box::new(rhs));
+                Ok(Stmt::Assign(name, expr))
+            }
             TokenKind::Identifier(name) if self.peek_next_is_equal() => {
                 self.advance();
                 self.consume(TokenKind::Equal, "expected '='")?;
@@ -599,6 +611,9 @@ impl Parser {
             }
             TokenKind::Return if self.in_function => {
                 self.advance();
+                if self.matches(&TokenKind::Semicolon) {
+                    return Ok(Stmt::Return(Expr::Null));
+                }
                 let value = self.expression()?;
                 self.consume(TokenKind::Semicolon, "expected ';' after return value")?;
                 Ok(Stmt::Return(value))
@@ -929,6 +944,12 @@ impl Parser {
         self.tokens
             .get(self.current + 1)
             .is_some_and(|token| token.kind == TokenKind::Equal)
+    }
+
+    fn peek_next_is_compound_assign(&self) -> bool {
+        self.tokens
+            .get(self.current + 1)
+            .is_some_and(|token| matches!(token.kind, TokenKind::PlusEqual | TokenKind::MinusEqual))
     }
 
     fn peek_is_index_assign(&self) -> bool {

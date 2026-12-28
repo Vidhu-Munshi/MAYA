@@ -538,6 +538,68 @@ fn vm_rejects_wrong_return_type() {
 }
 
 #[test]
+fn supports_block_comments() {
+    let source = "/* multi\nline comment */\nx = 1 /* inline */ + 2;\nprint(x);\n";
+    assert_eq!(run(source).unwrap(), "3\n");
+    assert!(run("/* never closed")
+        .unwrap_err()
+        .contains("unterminated block comment"));
+}
+
+#[test]
+fn supports_compound_assignment_plus_minus() {
+    let source = "x = 10;\nx += 5;\nx -= 3;\nprint(x);\n";
+    assert_eq!(run(source).unwrap(), "12\n");
+    assert_eq!(
+        crate::run_vm(source, &crate::RuntimeConfig::default()).unwrap(),
+        "12\n"
+    );
+}
+
+#[test]
+fn supports_append_range_split_and_conversions() {
+    let source = r#"
+        a = [1, 2];
+        a.append(3);
+        a.जोड़ो(4);
+        print(a);
+        print(append(a, 5));
+        print(range(4));
+        print(सीमा(2, 6, 2));
+        print(split("a,b,c", ","));
+        print(बाँटो("एक दो तीन", " "));
+        print("apple" < "banana", "z" > "a");
+        print(to_str(42) + "!", to_int("9") + 1, to_float("2.5") + 0.5);
+        print(पाठ_बनाओ(7), पूर्णांक_बनाओ("12"), दशमलव_बनाओ("1.5"));
+    "#;
+    assert_eq!(
+        run(source).unwrap(),
+        "[1, 2, 3, 4]\n[1, 2, 3, 4, 5]\n[0, 1, 2, 3]\n[2, 4]\n[a, b, c]\n[एक, दो, तीन]\ntrue true\n42! 10 3\n7 12 1.5\n"
+    );
+}
+
+#[test]
+fn supports_bare_return_and_void_functions() {
+    let source = r#"
+        def say_hi() {
+            print("hi");
+        }
+        def early(int n) {
+            if (n < 0) {
+                return;
+            }
+            return n;
+        }
+        print(say_hi(), early(-1), early(5));
+    "#;
+    assert_eq!(run(source).unwrap(), "hi\nnull null 5\n");
+    assert_eq!(
+        crate::run_vm(source, &crate::RuntimeConfig::default()).unwrap(),
+        "hi\nnull null 5\n"
+    );
+}
+
+#[test]
 fn translates_common_errors_to_hindi() {
     assert_eq!(
         crate::translate_error_hi("line 3: division by zero"),
@@ -554,6 +616,14 @@ fn translates_common_errors_to_hindi() {
     assert_eq!(
         crate::translate_error_hi("line 4: list index 5 is out of bounds"),
         "पंक्ति 4: सूची सूचकांक 5 सीमा से बाहर है"
+    );
+    assert_eq!(
+        crate::translate_error_hi("line 1, column 1: unterminated block comment"),
+        "ब्लॉक टिप्पणी (/* ... */) बंद नहीं हुई"
+    );
+    assert_eq!(
+        crate::translate_error_hi("line 5: Secret.pin is private"),
+        "पंक्ति 5: Secret.pin निजी (private) है"
     );
 }
 

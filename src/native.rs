@@ -10,6 +10,104 @@ pub(crate) fn truthy(value: Value) -> Result<bool, String> {
     }
 }
 
+pub(crate) fn call_builtin_fn(name: &str, arguments: &[Value]) -> Option<Result<Value, String>> {
+    match name {
+        "len" | "लंबाई" => Some(builtin_len(arguments)),
+        "append" | "जोड़ो" | "जो\u{095C}ो" => Some(match arguments {
+            [Value::List(items), item] => {
+                let mut next = items.clone();
+                next.push(item.clone());
+                Ok(Value::List(next))
+            }
+            [_, _] => Err("append() expects a list and a value".to_string()),
+            _ => Err("append() expects two arguments".to_string()),
+        }),
+        "range" | "सीमा" => Some(builtin_range(arguments)),
+        "split" | "बाँटो" => Some(match arguments {
+            [Value::String(text), Value::String(sep)] => Ok(Value::List(
+                text.split(sep.as_str())
+                    .map(|part| Value::String(part.to_string()))
+                    .collect(),
+            )),
+            [_, _] => Err("split() expects two strings".to_string()),
+            _ => Err("split() expects two arguments".to_string()),
+        }),
+        "to_str" | "पाठ_बनाओ" => Some(match arguments {
+            [value] => Ok(Value::String(value.to_string())),
+            _ => Err("to_str() expects one argument".to_string()),
+        }),
+        "to_int" | "पूर्णांक_बनाओ" => Some(match arguments {
+            [Value::Integer(n)] => Ok(Value::Integer(*n)),
+            [Value::Float(f)] if f.is_finite() => Ok(Value::Integer(*f as i64)),
+            [Value::Boolean(b)] => Ok(Value::Integer(if *b { 1 } else { 0 })),
+            [Value::String(s)] => s
+                .trim()
+                .parse::<i64>()
+                .map(Value::Integer)
+                .map_err(|_| format!("cannot convert '{s}' to int")),
+            [_] => Err("to_int() expects a number, boolean, or numeric string".to_string()),
+            _ => Err("to_int() expects one argument".to_string()),
+        }),
+        "to_float" | "दशमलव_बनाओ" => Some(match arguments {
+            [Value::Integer(n)] => finite_float(*n as f64),
+            [Value::Float(f)] => finite_float(*f),
+            [Value::String(s)] => s
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| format!("cannot convert '{s}' to float"))
+                .and_then(finite_float),
+            [_] => Err("to_float() expects a number or numeric string".to_string()),
+            _ => Err("to_float() expects one argument".to_string()),
+        }),
+        "input" | "निवेश" => Some(builtin_input(arguments)),
+        _ => None,
+    }
+}
+
+fn builtin_range(arguments: &[Value]) -> Result<Value, String> {
+    let (start, end, step) = match arguments {
+        [Value::Integer(end)] => (0_i64, *end, 1_i64),
+        [Value::Integer(start), Value::Integer(end)] => (*start, *end, 1_i64),
+        [Value::Integer(start), Value::Integer(end), Value::Integer(step)] => (*start, *end, *step),
+        _ => return Err("range() expects 1, 2, or 3 integer arguments".to_string()),
+    };
+    if step == 0 {
+        return Err("range() step cannot be zero".to_string());
+    }
+    let mut out = Vec::new();
+    let mut current = start;
+    while (step > 0 && current < end) || (step < 0 && current > end) {
+        if out.len() >= 100_000 {
+            return Err("range() exceeded maximum size (100000)".to_string());
+        }
+        out.push(Value::Integer(current));
+        let Some(next) = current.checked_add(step) else {
+            break;
+        };
+        current = next;
+    }
+    Ok(Value::List(out))
+}
+
+fn builtin_input(arguments: &[Value]) -> Result<Value, String> {
+    use std::io::{self, Write};
+    match arguments {
+        [] => {}
+        [prompt] => {
+            print!("{prompt}");
+            let _ = io::stdout().flush();
+        }
+        _ => return Err("input() expects 0 or 1 prompt argument".to_string()),
+    }
+    let mut line = String::new();
+    io::stdin()
+        .read_line(&mut line)
+        .map_err(|err| format!("failed to read input: {err}"))?;
+    Ok(Value::String(
+        line.trim_end_matches(&['\r', '\n'][..]).to_string(),
+    ))
+}
+
 pub(crate) fn builtin_len(arguments: &[Value]) -> Result<Value, String> {
     match arguments {
         [Value::String(s)] => Ok(Value::Integer(s.chars().count() as i64)),
@@ -91,11 +189,15 @@ pub(crate) fn evaluate_binary(left: Value, op: BinaryOp, right: Value) -> Result
         (Value::String(a), Value::String(b)) if matches!(op, Add) => {
             Ok(Value::String(format!("{a}{b}")))
         }
-        (Value::String(a), Value::String(b)) if matches!(op, Equal | NotEqual) => {
-            Ok(Value::Boolean(if matches!(op, Equal) {
-                a == b
-            } else {
-                a != b
+        (Value::String(a), Value::String(b)) if matches!(op, Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual) => {
+            Ok(Value::Boolean(match op {
+                Equal => a == b,
+                NotEqual => a != b,
+                Less => a < b,
+                LessEqual => a <= b,
+                Greater => a > b,
+                GreaterEqual => a >= b,
+                _ => unreachable!(),
             }))
         }
         (Value::List(a), Value::List(b)) if matches!(op, Equal | NotEqual) => {
