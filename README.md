@@ -28,6 +28,30 @@ Try the proposed Hindi/Sanskrit syntax example with:
 cargo run -- examples/hindi_syntax.maya
 ```
 
+### हिंदी उदाहरणों का folder
+
+सभी मूल उदाहरणों की Hindi/Sanskrit-वocabulary प्रतियाँ
+[examples/explain_hindi](examples/explain_hindi) folder में हैं:
+
+- `नमस्ते.maya`
+- `हेलो.maya`
+- `नियंत्रण_प्रवाह.maya`
+- `चर.maya`
+- `मॉड्यूल.maya`
+- `सहायक.maya`
+- `संख्याजाल.maya`
+- `रैखिक_प्रतिगमन.maya`
+- `बहु_विशेषता_प्रतिगमन.maya`
+- `निकटतम_पड़ोसी.maya`
+- `लॉजिस्टिक_प्रतिगमन.maya`
+- `गॉसियन_बेयस.maya`
+
+किसी Hindi example को इस तरह चलाएँ:
+
+```text
+cargo run -- examples/explain_hindi/हेलो.maya
+```
+
 Try the native regression compatibility example with:
 
 ```text
