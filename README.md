@@ -38,6 +38,19 @@ cargo run -- examples/variables.maya
 
 Run the tests with `cargo test`.
 
+## Source layout
+
+The Rust implementation is split by responsibility:
+
+- `src/lexer.rs` tokenizes MAYA source and recognizes keywords.
+- `src/parser.rs` defines the syntax tree and parses statements and expressions.
+- `src/value.rs` holds runtime values, models, and scoped variables.
+- `src/runtime.rs` executes programs, functions, and control flow.
+- `src/native.rs` implements built-in math, numerical, and ML operations.
+- `src/lib.rs` connects parsing, imports, and execution; `src/main.rs` is the
+  command-line entry point.
+- `src/tests.rs` contains interpreter behavior tests.
+
 ## First syntax
 
 ```text
