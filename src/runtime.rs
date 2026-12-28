@@ -9,7 +9,23 @@ use crate::native::{
     numeric_list, numeric_matrix, predict_row, train_gaussian_nb, train_logistic_regression,
     truthy,
 };
-use crate::parser::{BinaryOp, ClassDecl, Expr, Function, Stmt, ValueType};
+use crate::parser::{BinaryOp, ClassDecl, Expr, Function, SpannedStmt, Stmt, ValueType};
+
+pub(crate) fn with_line(message: String, line: usize) -> String {
+    if line == 0 || has_line_prefix(&message) {
+        message
+    } else {
+        format!("line {line}: {message}")
+    }
+}
+
+fn has_line_prefix(message: &str) -> bool {
+    let Some(rest) = message.strip_prefix("line ") else {
+        return false;
+    };
+    let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    digits_len > 0 && rest[digits_len..].starts_with(':')
+}
 use crate::value::{
     ControlFlow, GaussianNbModel, KnnClassifierState, KnnTrainingData, LinearModel, LogisticModel,
     Value, Variables,
@@ -117,6 +133,29 @@ impl Runtime {
         }
     }
 
+    pub(crate) fn reset_steps(&mut self) {
+        self.steps_left.store(self.max_steps, Ordering::Relaxed);
+    }
+
+    pub(crate) fn merge_repl_definitions(
+        &mut self,
+        functions: HashMap<String, Function>,
+        classes: HashMap<String, ClassDecl>,
+        modules: HashSet<String>,
+        aliases: HashMap<String, String>,
+        imported_symbols: HashMap<String, String>,
+    ) {
+        for (name, func) in functions {
+            self.functions.insert(name, Arc::new(func));
+        }
+        for (name, class_decl) in classes {
+            self.classes.insert(name, Arc::new(class_decl));
+        }
+        self.modules.extend(modules);
+        self.aliases.extend(aliases);
+        self.imported_symbols.extend(imported_symbols);
+    }
+
     fn consume_step(&self) -> Result<(), String> {
         let mut current = self.steps_left.load(Ordering::Relaxed);
         loop {
@@ -165,22 +204,27 @@ impl Runtime {
 
     pub(crate) fn execute_statements(
         &mut self,
-        statements: &[Stmt],
+        statements: &[SpannedStmt],
         variables: &mut Variables,
     ) -> Result<Option<ControlFlow>, String> {
-        for statement in statements {
-            self.consume_step()?;
+        for spanned in statements {
+            let line = spanned.line;
+            self.consume_step().map_err(|err| with_line(err, line))?;
 
-            match statement {
+            let result = match &spanned.stmt {
                 Stmt::Let(name, expr) => {
-                    let value = self.evaluate(expr, variables)?;
-                    variables.declare(name, value);
+                    self.evaluate(expr, variables).map(|value| {
+                        variables.declare(name, value);
+                        None
+                    })
                 }
                 Stmt::Assign(name, expr) => {
-                    let value = self.evaluate(expr, variables)?;
-                    variables.assign(name, value);
+                    self.evaluate(expr, variables).map(|value| {
+                        variables.assign(name, value);
+                        None
+                    })
                 }
-                Stmt::AssignMember(target, field, expr) => {
+                Stmt::AssignMember(target, field, expr) => (|| {
                     let value = self.evaluate(expr, variables)?;
                     let Some(Value::Object { class_name, mut fields }) = variables.get(target).cloned() else {
                         return Err(format!("'{target}' is not an object"));
@@ -190,8 +234,9 @@ impl Runtime {
                     }
                     fields.insert(field.clone(), value);
                     variables.assign(target, Value::Object { class_name, fields });
-                }
-                Stmt::Print(expressions) => {
+                    Ok(None)
+                })(),
+                Stmt::Print(expressions) => (|| {
                     for (index, expression) in expressions.iter().enumerate() {
                         if index > 0 {
                             self.output.push(' ');
@@ -200,15 +245,14 @@ impl Runtime {
                         write!(self.output, "{value}").expect("writing to a String cannot fail");
                     }
                     self.output.push('\n');
-                }
-                Stmt::Expression(expr) => {
-                    self.evaluate(expr, variables)?;
-                }
+                    Ok(None)
+                })(),
+                Stmt::Expression(expr) => self.evaluate(expr, variables).map(|_| None),
                 Stmt::If {
                     condition,
                     then_body,
                     else_body,
-                } => {
+                } => (|| {
                     let body = if truthy(self.evaluate(condition, variables)?)? {
                         Some(then_body)
                     } else {
@@ -218,12 +262,11 @@ impl Runtime {
                         variables.push_scope();
                         let result = self.execute_statements(body, variables);
                         variables.pop_scope();
-                        if let Some(flow) = result? {
-                            return Ok(Some(flow));
-                        }
+                        return result;
                     }
-                }
-                Stmt::While(condition, body) => {
+                    Ok(None)
+                })(),
+                Stmt::While(condition, body) => (|| {
                     while truthy(self.evaluate(condition, variables)?)? {
                         variables.push_scope();
                         let result = self.execute_statements(body, variables);
@@ -234,7 +277,8 @@ impl Runtime {
                             Some(flow @ ControlFlow::Return(_)) => return Ok(Some(flow)),
                         }
                     }
-                }
+                    Ok(None)
+                })(),
                 Stmt::For {
                     initializer,
                     condition,
@@ -263,15 +307,17 @@ impl Runtime {
                         Ok(None)
                     })();
                     variables.pop_scope();
-                    if let Some(flow) = loop_result? {
-                        return Ok(Some(flow));
-                    }
+                    loop_result
                 }
-                Stmt::Break => return Ok(Some(ControlFlow::Break)),
-                Stmt::Continue => return Ok(Some(ControlFlow::Continue)),
-                Stmt::Return(expr) => {
-                    return Ok(Some(ControlFlow::Return(self.evaluate(expr, variables)?)));
-                }
+                Stmt::Break => Ok(Some(ControlFlow::Break)),
+                Stmt::Continue => Ok(Some(ControlFlow::Continue)),
+                Stmt::Return(expr) => self
+                    .evaluate(expr, variables)
+                    .map(|value| Some(ControlFlow::Return(value))),
+            };
+
+            if let Some(flow) = result.map_err(|err| with_line(err, line))? {
+                return Ok(Some(flow));
             }
         }
         Ok(None)

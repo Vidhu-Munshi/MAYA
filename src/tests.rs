@@ -404,7 +404,71 @@ fn supports_inheritance_access_modifiers_and_interfaces() {
 #[test]
 fn non_boolean_if_condition_reports_accurate_message() {
     let err = run("यदि (1) { दर्शय(1); }").unwrap_err();
-    assert_eq!(err, "condition must be a boolean");
+    assert_eq!(err, "line 1: condition must be a boolean");
+}
+
+#[test]
+fn repl_session_remembers_variables_functions_and_multiline_code() {
+    let mut session = crate::ReplSession::new(crate::RuntimeConfig::default());
+    let (_, res) = session.eval("x = 10;");
+    assert!(res.is_ok());
+    let (_, res) = session.eval("def add_x(n: int): int {\n    return n + x;\n}\n");
+    assert!(res.is_ok());
+    let (out, res) = session.eval("print(add_x(5));");
+    assert!(res.is_ok());
+    assert_eq!(out, "15\n");
+
+    let (err_out, err_res) = session.eval("print(\"ok\");\ny = 1 / 0;");
+    assert_eq!(err_out, "ok\n");
+    assert_eq!(err_res.unwrap_err(), "line 2: division by zero");
+
+    // Previous variables stay available after an error.
+    let (out2, res2) = session.eval("print(x);");
+    assert!(res2.is_ok());
+    assert_eq!(out2, "10\n");
+
+    // Cross-turn interface validation.
+    let (_, iface_res) = session.eval("interface HasLabel { def label(): string; }");
+    assert!(iface_res.is_ok());
+    let (_, bad_cls) = session.eval("class Empty implements HasLabel {}");
+    assert!(bad_cls.unwrap_err().contains("must implement method 'label'"));
+    let (_, good_cls) =
+        session.eval("class Good implements HasLabel { def label(): string { return \"hi\"; } }");
+    assert!(good_cls.is_ok());
+}
+
+#[test]
+fn reports_line_numbers_for_runtime_errors_in_interpreter_and_vm() {
+    let source = "a = 1;\nb = 2;\nc = 1 / 0;\n";
+    assert_eq!(run(source).unwrap_err(), "line 3: division by zero");
+    assert_eq!(
+        crate::run_vm(source, &crate::RuntimeConfig::default()).unwrap_err(),
+        "line 3: division by zero"
+    );
+
+    let in_fn = "def boom(): int {\n    x = 1;\n    return x / 0;\n}\nprint(boom());\n";
+    assert_eq!(run(in_fn).unwrap_err(), "line 3: division by zero");
+    assert_eq!(
+        crate::run_vm(in_fn, &crate::RuntimeConfig::default()).unwrap_err(),
+        "line 3: division by zero"
+    );
+
+    let undef = "\n\nprint(missing);\n";
+    assert_eq!(
+        run(undef).unwrap_err(),
+        "line 3: undefined variable 'missing'"
+    );
+    assert_eq!(
+        crate::run_vm(undef, &crate::RuntimeConfig::default()).unwrap_err(),
+        "line 3: undefined variable 'missing'"
+    );
+
+    let cond = "x = 1;\nif (x) {\n    print(1);\n}\n";
+    assert_eq!(run(cond).unwrap_err(), "line 2: condition must be a boolean");
+    assert_eq!(
+        crate::run_vm(cond, &crate::RuntimeConfig::default()).unwrap_err(),
+        "line 2: condition must be a boolean"
+    );
 }
 
 #[test]
@@ -901,7 +965,10 @@ fn requires_semicolons_after_simple_statements() {
 
 #[test]
 fn reports_division_by_zero() {
-    assert_eq!(run("print(4 / 0);\n").unwrap_err(), "division by zero");
+    assert_eq!(
+        run("print(4 / 0);\n").unwrap_err(),
+        "line 1: division by zero"
+    );
 }
 
 #[test]

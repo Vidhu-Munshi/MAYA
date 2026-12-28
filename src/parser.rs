@@ -40,6 +40,12 @@ pub(crate) enum BinaryOp {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct SpannedStmt {
+    pub(crate) line: usize,
+    pub(crate) stmt: Stmt,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum Stmt {
     Let(String, Expr),
     Assign(String, Expr),
@@ -48,16 +54,16 @@ pub(crate) enum Stmt {
     Expression(Expr),
     If {
         condition: Expr,
-        then_body: Vec<Stmt>,
-        else_body: Option<Vec<Stmt>>,
+        then_body: Vec<SpannedStmt>,
+        else_body: Option<Vec<SpannedStmt>>,
     },
     For {
         initializer: (String, Expr),
         condition: Expr,
         update: (String, Expr),
-        body: Vec<Stmt>,
+        body: Vec<SpannedStmt>,
     },
-    While(Expr, Vec<Stmt>),
+    While(Expr, Vec<SpannedStmt>),
     Break,
     Continue,
     Return(Expr),
@@ -78,7 +84,7 @@ pub(crate) struct Function {
     pub(crate) parameters: Vec<(String, ValueType)>,
     pub(crate) return_type: Option<ValueType>,
     pub(crate) is_private: bool,
-    pub(crate) body: Vec<Stmt>,
+    pub(crate) body: Vec<SpannedStmt>,
     pub(crate) module: Option<String>,
 }
 
@@ -101,7 +107,7 @@ pub(crate) struct Program {
     pub(crate) functions: HashMap<String, Function>,
     pub(crate) classes: HashMap<String, ClassDecl>,
     pub(crate) interfaces: HashMap<String, InterfaceDecl>,
-    pub(crate) statements: Vec<Stmt>,
+    pub(crate) statements: Vec<SpannedStmt>,
     pub(crate) entry_point: Option<String>,
 }
 
@@ -112,7 +118,7 @@ pub(crate) struct ImportDecl {
     pub(crate) symbol: Option<String>,
 }
 
-const MAX_PARSE_DEPTH: usize = 128;
+const MAX_PARSE_DEPTH: usize = 64;
 
 pub(crate) struct Parser {
     tokens: Vec<Token>,
@@ -195,7 +201,9 @@ impl Parser {
                 }
                 _ => {
                     code_started = true;
-                    program.statements.push(self.statement()?);
+                    let line = self.peek().line;
+                    let stmt = self.statement()?;
+                    program.statements.push(SpannedStmt { line, stmt });
                 }
             }
         }
@@ -458,7 +466,7 @@ impl Parser {
         ))
     }
 
-    fn parse_statements(&mut self, in_block: bool) -> Result<Vec<Stmt>, String> {
+    fn parse_statements(&mut self, in_block: bool) -> Result<Vec<SpannedStmt>, String> {
         self.enter_depth()?;
         let result = (|| {
             let mut statements = Vec::new();
@@ -471,7 +479,11 @@ impl Parser {
                     }
                     TokenKind::Eof => return Err(self.error("expected '}' to close block")),
                     TokenKind::RightBrace => return Err(self.error("unexpected '}'")),
-                    _ => statements.push(self.statement()?),
+                    _ => {
+                        let line = self.peek().line;
+                        let stmt = self.statement()?;
+                        statements.push(SpannedStmt { line, stmt });
+                    }
                 }
             }
         })();
@@ -612,9 +624,13 @@ impl Parser {
         let else_body = if self.matches(&TokenKind::Else) {
             if matches!(&self.peek().kind, TokenKind::If) {
                 self.enter_depth()?;
+                let line = self.peek().line;
                 let nested = self.statement();
                 self.depth -= 1;
-                Some(vec![nested?])
+                Some(vec![SpannedStmt {
+                    line,
+                    stmt: nested?,
+                }])
             } else {
                 self.consume(TokenKind::LeftBrace, "expected '{' after 'else'")?;
                 Some(self.parse_statements(true)?)

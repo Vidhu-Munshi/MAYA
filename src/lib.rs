@@ -46,6 +46,142 @@ pub fn run_vm_with_output(source: &str, config: &RuntimeConfig) -> (String, Resu
     (output, res)
 }
 
+pub struct ReplSession {
+    runtime: Runtime,
+    variables: Variables,
+    config: RuntimeConfig,
+    classes: HashMap<String, parser::ClassDecl>,
+    interfaces: HashMap<String, parser::InterfaceDecl>,
+}
+
+impl ReplSession {
+    pub fn new(config: RuntimeConfig) -> Self {
+        let runtime = Runtime::new(
+            HashMap::new(),
+            HashMap::new(),
+            HashSet::new(),
+            HashMap::new(),
+            HashMap::new(),
+            &config,
+        );
+        Self {
+            runtime,
+            variables: Variables::new(),
+            config,
+            classes: HashMap::new(),
+            interfaces: HashMap::new(),
+        }
+    }
+
+    pub fn eval(&mut self, source: &str) -> (String, Result<(), String>) {
+        let program = match lex(source).and_then(|t| Parser::new(t).parse()) {
+            Ok(program) => program,
+            Err(err) => return (String::new(), Err(err)),
+        };
+        let Program {
+            imports,
+            mut functions,
+            mut classes,
+            mut interfaces,
+            statements,
+            entry_point,
+        } = program;
+        for function in functions.values_mut() {
+            function.module = None;
+        }
+        let mut modules = HashSet::new();
+        let mut loaded_modules = HashSet::new();
+        let mut loading_modules = HashSet::new();
+        let mut aliases = HashMap::new();
+        let mut imported_symbols = HashMap::new();
+        let project_root = Path::new(".").canonicalize().ok();
+        for import in imports {
+            if let Err(err) = load_module(
+                &import.module,
+                project_root.as_deref(),
+                self.config.max_imported_modules,
+                &mut functions,
+                &mut classes,
+                &mut interfaces,
+                &mut modules,
+                &mut loaded_modules,
+                &mut loading_modules,
+            ) {
+                return (String::new(), Err(err));
+            }
+            if let Some(symbol) = import.symbol {
+                let normalized = aliases::resolve_symbol(symbol.as_str());
+                let imported = match (import.module.as_str(), normalized) {
+                    ("sklearn.linear_model", "LinearRegression") => {
+                        "sklearn.linear_model.LinearRegression"
+                    }
+                    ("sklearn.neighbors", "KNeighborsClassifier") => {
+                        "sklearn.neighbors.KNeighborsClassifier"
+                    }
+                    ("sklearn.linear_model", "LogisticRegression") => {
+                        "sklearn.linear_model.LogisticRegression"
+                    }
+                    ("sklearn.naive_bayes", "GaussianNB") => "sklearn.naive_bayes.GaussianNB",
+                    _ => {
+                        return (
+                            String::new(),
+                            Err(format!(
+                                "native import does not provide '{symbol}' from '{}'",
+                                import.module
+                            )),
+                        );
+                    }
+                };
+                imported_symbols.insert(symbol, imported.to_string());
+            } else {
+                let alias = import.alias.unwrap_or_else(|| {
+                    import
+                        .module
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or(&import.module)
+                        .to_string()
+                });
+                aliases.insert(alias, import.module);
+            }
+        }
+        let mut all_classes = self.classes.clone();
+        all_classes.extend(classes.iter().map(|(k, v)| (k.clone(), v.clone())));
+        let mut all_interfaces = self.interfaces.clone();
+        all_interfaces.extend(interfaces.iter().map(|(k, v)| (k.clone(), v.clone())));
+        if let Err(err) = validate_classes(&all_classes, &all_interfaces) {
+            return (String::new(), Err(err));
+        }
+        self.classes = all_classes;
+        self.interfaces = all_interfaces;
+        self.runtime
+            .merge_repl_definitions(functions, classes, modules, aliases, imported_symbols);
+        self.runtime.output.clear();
+        self.runtime.reset_steps();
+        let result = if let Some(entry_point) = entry_point {
+            self.runtime.execute_entry(&entry_point, &mut self.variables)
+        } else {
+            match self
+                .runtime
+                .execute_statements(&statements, &mut self.variables)
+            {
+                Ok(Some(ControlFlow::Return(_))) => {
+                    Err("return cannot be used outside a function".to_string())
+                }
+                Ok(Some(ControlFlow::Break)) => {
+                    Err("'break' cannot be used outside a loop".to_string())
+                }
+                Ok(Some(ControlFlow::Continue)) => {
+                    Err("'continue' cannot be used outside a loop".to_string())
+                }
+                Ok(None) => Ok(()),
+                Err(err) => Err(err),
+            }
+        };
+        (std::mem::take(&mut self.runtime.output), result)
+    }
+}
+
 pub fn run_source(source: &str, config: &RuntimeConfig) -> Result<String, String> {
     let (output, result) = run_source_with_output(source, config);
     result.map(|()| output)
@@ -129,7 +265,7 @@ fn prepare_runtime(
     program: Program,
     project_root: Option<&Path>,
     config: &RuntimeConfig,
-) -> Result<(Runtime, Vec<parser::Stmt>, Option<String>), String> {
+) -> Result<(Runtime, Vec<parser::SpannedStmt>, Option<String>), String> {
     let Program {
         imports,
         mut functions,

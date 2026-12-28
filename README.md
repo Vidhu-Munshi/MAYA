@@ -15,6 +15,13 @@ Install the Rust toolchain, then run a source file with:
 cargo run -- examples/example_english/hello.maya
 ```
 
+CLI flags and REPL / CLI फ़्लैग और REPL:
+
+- `maya --help` / `maya -h` — Show usage and flags / उपयोग और फ़्लैग दिखाएँ
+- `maya --version` / `maya -V` — Show version / संस्करण दिखाएँ
+- `maya` (no file) — Start the persistent multi-line REPL (remembers variables, functions, classes, and imports across inputs; waits for matching `}` on multi-line blocks; type `exit`, `quit`, `निर्गम`, or `बाहर` to leave) / लगातार चलने वाला multi-line REPL शुरू करें (variables, functions, classes और imports याद रखता है; `{ ... }` पूरा होने तक अगली लाइन लेता है; बंद करने के लिए `exit`, `quit`, `निर्गम` या `बाहर` लिखें)
+- Runtime errors include source line numbers (e.g. `line 3: division by zero`) in both the interpreter and `--vm`. / Runtime error में अब interpreter और `--vm` दोनों में line number आता है।
+
 In VS Code, the workspace Code Runner setting also maps `.maya` files to the
 MAYA interpreter. Open the project folder, then use **Run Code** on a `.maya`
 file. This requires the Code Runner extension and Cargo on `PATH`.
