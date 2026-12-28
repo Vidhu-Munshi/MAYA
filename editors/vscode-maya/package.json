@@ -1,0 +1,26 @@
+{
+  "name": "maya-language",
+  "displayName": "MAYA Language",
+  "description": "Syntax highlighting for MAYA (English & Hindi/Sanskrit)",
+  "version": "0.1.0",
+  "publisher": "vidhu-munshi",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "maya",
+        "aliases": ["MAYA", "maya"],
+        "extensions": [".maya"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "maya",
+        "scopeName": "source.maya",
+        "path": "./syntaxes/maya.tmLanguage.json"
+      }
+    ]
+  }
+}

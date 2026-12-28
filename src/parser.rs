@@ -246,9 +246,8 @@ impl Parser {
             } else {
                 None
             };
-            let alias = explicit_alias.or_else(|| {
-                crate::aliases::default_module_alias(&raw_module).map(str::to_string)
-            });
+            let alias = explicit_alias
+                .or_else(|| crate::aliases::default_module_alias(&raw_module).map(str::to_string));
             let module = crate::aliases::resolve_module(&raw_module)
                 .map(str::to_string)
                 .unwrap_or(raw_module);
@@ -292,9 +291,18 @@ impl Parser {
         if name != "main" && name != "मुख्य" {
             return Err(self.error("only 'main' or 'मुख्य' can be used as an entry function"));
         }
-        self.consume(TokenKind::LeftParen, "expected '(' after entry function name")?;
-        self.consume(TokenKind::RightParen, "entry functions do not accept parameters")?;
-        self.consume(TokenKind::LeftBrace, "expected '{' before entry function body")?;
+        self.consume(
+            TokenKind::LeftParen,
+            "expected '(' after entry function name",
+        )?;
+        self.consume(
+            TokenKind::RightParen,
+            "entry functions do not accept parameters",
+        )?;
+        self.consume(
+            TokenKind::LeftBrace,
+            "expected '{' before entry function body",
+        )?;
         self.in_function = true;
         let body = self.parse_statements(true);
         self.in_function = false;
@@ -318,15 +326,24 @@ impl Parser {
         while !matches!(&self.peek().kind, TokenKind::RightBrace | TokenKind::Eof) {
             self.consume(TokenKind::Def, "expected 'def' in interface body")?;
             let method_name = self.identifier("expected method name in interface")?;
-            self.consume(TokenKind::LeftParen, "expected '(' after interface method name")?;
+            self.consume(
+                TokenKind::LeftParen,
+                "expected '(' after interface method name",
+            )?;
             while !matches!(&self.peek().kind, TokenKind::RightParen | TokenKind::Eof) {
                 self.advance();
             }
-            self.consume(TokenKind::RightParen, "expected ')' after interface parameters")?;
+            self.consume(
+                TokenKind::RightParen,
+                "expected ')' after interface parameters",
+            )?;
             if self.matches(&TokenKind::Colon) {
                 let _ = self.parse_value_type()?;
             }
-            self.consume(TokenKind::Semicolon, "expected ';' after interface method signature")?;
+            self.consume(
+                TokenKind::Semicolon,
+                "expected ';' after interface method signature",
+            )?;
             required_methods.push(method_name);
         }
         self.consume(TokenKind::RightBrace, "expected '}' after interface body")?;
@@ -368,10 +385,15 @@ impl Parser {
                 }
             } else if is_private && matches!(&self.peek().kind, TokenKind::Identifier(_)) {
                 let field_name = self.identifier("expected field name after 'private'")?;
-                self.consume(TokenKind::Semicolon, "expected ';' after private field declaration")?;
+                self.consume(
+                    TokenKind::Semicolon,
+                    "expected ';' after private field declaration",
+                )?;
                 private_fields.insert(field_name);
             } else {
-                return Err(self.error("expected method ('def') or field declaration inside class body"));
+                return Err(
+                    self.error("expected method ('def') or field declaration inside class body")
+                );
             }
         }
         self.consume(TokenKind::RightBrace, "expected '}' after class body")?;
@@ -429,21 +451,22 @@ impl Parser {
         if !self.matches(&TokenKind::RightParen) {
             loop {
                 // Support both TypeScript-style `name: type` and existing `type name`.
-                let (parameter, value_type) = if matches!(&self.peek().kind, TokenKind::Identifier(_))
-                    && self
-                        .tokens
-                        .get(self.current + 1)
-                        .is_some_and(|t| t.kind == TokenKind::Colon)
-                {
-                    let param = self.identifier("expected a parameter name")?;
-                    self.consume(TokenKind::Colon, "expected ':' before parameter type")?;
-                    let vt = self.parse_value_type()?;
-                    (param, vt)
-                } else {
-                    let vt = self.parse_value_type()?;
-                    let param = self.identifier("expected a parameter name after its type")?;
-                    (param, vt)
-                };
+                let (parameter, value_type) =
+                    if matches!(&self.peek().kind, TokenKind::Identifier(_))
+                        && self
+                            .tokens
+                            .get(self.current + 1)
+                            .is_some_and(|t| t.kind == TokenKind::Colon)
+                    {
+                        let param = self.identifier("expected a parameter name")?;
+                        self.consume(TokenKind::Colon, "expected ':' before parameter type")?;
+                        let vt = self.parse_value_type()?;
+                        (param, vt)
+                    } else {
+                        let vt = self.parse_value_type()?;
+                        let param = self.identifier("expected a parameter name after its type")?;
+                        (param, vt)
+                    };
                 if parameters
                     .iter()
                     .any(|(existing, _)| existing == &parameter)
@@ -552,7 +575,10 @@ impl Parser {
                 self.consume(TokenKind::LeftParen, "expected '(' after 'while'")?;
                 let condition = self.expression()?;
                 self.consume(TokenKind::RightParen, "expected ')' after while condition")?;
-                self.consume(TokenKind::Semicolon, "expected ';' after do-while statement")?;
+                self.consume(
+                    TokenKind::Semicolon,
+                    "expected ';' after do-while statement",
+                )?;
                 Ok(Stmt::DoWhile(body, condition))
             }
             TokenKind::Try => {
@@ -1083,11 +1109,7 @@ impl Parser {
     fn peek_is_member_assign(&self) -> bool {
         let mut i = self.current + 1;
         let mut saw_dot = false;
-        while self
-            .tokens
-            .get(i)
-            .is_some_and(|t| t.kind == TokenKind::Dot)
-        {
+        while self.tokens.get(i).is_some_and(|t| t.kind == TokenKind::Dot) {
             if !self
                 .tokens
                 .get(i + 1)

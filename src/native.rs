@@ -156,13 +156,16 @@ fn call_math(name: &str, arguments: &[Value]) -> Result<Value, String> {
         }
         ("sqrt", _) => Err("math.sqrt expects one number argument".to_string()),
         ("pow", [base, exp]) => {
-            let b = numeric_value(base).ok_or_else(|| "math.pow expects numeric arguments".to_string())?;
-            let e = numeric_value(exp).ok_or_else(|| "math.pow expects numeric arguments".to_string())?;
+            let b = numeric_value(base)
+                .ok_or_else(|| "math.pow expects numeric arguments".to_string())?;
+            let e = numeric_value(exp)
+                .ok_or_else(|| "math.pow expects numeric arguments".to_string())?;
             finite_float(b.powf(e))
         }
         ("pow", _) => Err("math.pow expects two number arguments".to_string()),
         ("floor", [value]) => {
-            let n = numeric_value(value).ok_or_else(|| "math.floor expects a number".to_string())?;
+            let n =
+                numeric_value(value).ok_or_else(|| "math.floor expects a number".to_string())?;
             Ok(Value::Integer(n.floor() as i64))
         }
         ("floor", _) => Err("math.floor expects one number argument".to_string()),
@@ -227,7 +230,12 @@ pub(crate) fn evaluate_binary(left: Value, op: BinaryOp, right: Value) -> Result
         (Value::String(a), Value::String(b)) if matches!(op, Add) => {
             Ok(Value::String(format!("{a}{b}")))
         }
-        (Value::String(a), Value::String(b)) if matches!(op, Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual) => {
+        (Value::String(a), Value::String(b))
+            if matches!(
+                op,
+                Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual
+            ) =>
+        {
             Ok(Value::Boolean(match op {
                 Equal => a == b,
                 NotEqual => a != b,

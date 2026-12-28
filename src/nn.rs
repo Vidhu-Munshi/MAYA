@@ -21,7 +21,9 @@ pub(crate) fn call_nn(name: &str, args: &[Value]) -> Result<Value, String> {
                 .zip(&b)
                 .map(|(row, b_i)| {
                     if row.len() != x.len() {
-                        return Err("nn.dense weight row length must match input length".to_string());
+                        return Err(
+                            "nn.dense weight row length must match input length".to_string()
+                        );
                     }
                     let sum: f64 = row.iter().zip(&x).map(|(wi, xi)| wi * xi).sum::<f64>() + b_i;
                     finite_float(sum)
@@ -31,7 +33,10 @@ pub(crate) fn call_nn(name: &str, args: &[Value]) -> Result<Value, String> {
         }
         ("mlp_predict", [input, Value::List(layers_w), Value::List(layers_b)]) => {
             if layers_w.len() != layers_b.len() || layers_w.is_empty() {
-                return Err("nn.mlp_predict requires matching, non-empty weight and bias layer lists".to_string());
+                return Err(
+                    "nn.mlp_predict requires matching, non-empty weight and bias layer lists"
+                        .to_string(),
+                );
             }
             let mut activation = numeric_list(input, "input")?;
             let last = layers_w.len() - 1;
@@ -44,7 +49,9 @@ pub(crate) fn call_nn(name: &str, args: &[Value]) -> Result<Value, String> {
                 let mut next = Vec::with_capacity(w.len());
                 for (row, b_i) in w.iter().zip(&b) {
                     if row.len() != activation.len() {
-                        return Err("layer weight row length must match previous layer size".to_string());
+                        return Err(
+                            "layer weight row length must match previous layer size".to_string()
+                        );
                     }
                     let z = row
                         .iter()
@@ -53,13 +60,17 @@ pub(crate) fn call_nn(name: &str, args: &[Value]) -> Result<Value, String> {
                         .sum::<f64>()
                         + b_i;
                     if !z.is_finite() {
-                        return Err("nn.mlp_predict encountered floating-point overflow".to_string());
+                        return Err(
+                            "nn.mlp_predict encountered floating-point overflow".to_string()
+                        );
                     }
                     next.push(if idx == last { sigmoid(z) } else { z.max(0.0) });
                 }
                 activation = next;
             }
-            Ok(Value::List(activation.into_iter().map(Value::Float).collect()))
+            Ok(Value::List(
+                activation.into_iter().map(Value::Float).collect(),
+            ))
         }
         ("train_perceptron", [x_val, y_val, Value::Integer(epochs), lr_val]) => {
             let x = numeric_matrix(x_val, "X")?;
@@ -80,7 +91,8 @@ pub(crate) fn call_nn(name: &str, args: &[Value]) -> Result<Value, String> {
             let mut bias = 0.0_f64;
             for _ in 0..*epochs {
                 for (row, &target) in x.iter().zip(&y) {
-                    let z: f64 = weights.iter().zip(row).map(|(wi, xi)| wi * xi).sum::<f64>() + bias;
+                    let z: f64 =
+                        weights.iter().zip(row).map(|(wi, xi)| wi * xi).sum::<f64>() + bias;
                     let pred = if z >= 0.0 { 1.0 } else { 0.0 };
                     let err = target - pred;
                     for (wi, xi) in weights.iter_mut().zip(row) {

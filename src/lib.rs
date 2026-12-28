@@ -12,10 +12,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub use aliases::translate_error_hi;
 use lexer::lex;
 use parser::{Function, Parser, Program};
 use runtime::Runtime;
-pub use aliases::translate_error_hi;
 pub use runtime::RuntimeConfig;
 use value::{ControlFlow, Variables};
 
@@ -228,7 +228,10 @@ pub fn run_source(source: &str, config: &RuntimeConfig) -> Result<String, String
     result.map(|()| output)
 }
 
-pub fn run_source_with_output(source: &str, config: &RuntimeConfig) -> (String, Result<(), String>) {
+pub fn run_source_with_output(
+    source: &str,
+    config: &RuntimeConfig,
+) -> (String, Result<(), String>) {
     let hindi_output = source.contains("दर्शय") || source.contains("छापय");
     let program = match lex(source).and_then(|t| Parser::new(t).parse()) {
         Ok(program) => program,
@@ -307,10 +310,16 @@ fn execute_program_with_output(
                     (runtime.output, result)
                 });
             match handle {
-                Ok(h) => h
-                    .join()
-                    .unwrap_or_else(|_| (String::new(), Err("interpreter thread panicked".to_string()))),
-                Err(err) => (String::new(), Err(format!("failed to start runtime thread: {err}"))),
+                Ok(h) => h.join().unwrap_or_else(|_| {
+                    (
+                        String::new(),
+                        Err("interpreter thread panicked".to_string()),
+                    )
+                }),
+                Err(err) => (
+                    String::new(),
+                    Err(format!("failed to start runtime thread: {err}")),
+                ),
             }
         }
     }
@@ -386,7 +395,14 @@ fn prepare_runtime(
     }
 
     validate_classes(&classes, &interfaces)?;
-    let mut runtime = Runtime::new(functions, classes, modules, aliases, imported_symbols, config);
+    let mut runtime = Runtime::new(
+        functions,
+        classes,
+        modules,
+        aliases,
+        imported_symbols,
+        config,
+    );
     runtime.set_hindi_output(hindi_output);
     Ok((runtime, statements, entry_point))
 }

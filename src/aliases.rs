@@ -9,7 +9,9 @@ pub(crate) fn resolve_keyword(word: &str) -> Option<TokenKind> {
         "return" | "प्रत्यर्पय" | "वापस" => Some(TokenKind::Return),
         "if" | "यदि" => Some(TokenKind::If),
         "else" | "अन्यथा" => Some(TokenKind::Else),
-        "for" | "प्रत्येक" | "प्रत्येकम्" => Some(TokenKind::For),
+        "for" | "प्रत्येक" | "प्रत्येकम्" => {
+            Some(TokenKind::For)
+        }
         "in" | "में" => Some(TokenKind::In),
         "do" | "करो" => Some(TokenKind::Do),
         "try" | "प्रयास" => Some(TokenKind::Try),
@@ -36,7 +38,9 @@ pub(crate) fn resolve_keyword(word: &str) -> Option<TokenKind> {
         "this" | "स्व" => Some(TokenKind::This),
         "super" | "पितृ" => Some(TokenKind::Super),
         "शून्य" => Some(TokenKind::ReservedKeyword("void".to_string())),
-        "पूर्णांक" | "पूर्णांकः" => Some(TokenKind::ReservedKeyword("int".to_string())),
+        "पूर्णांक" | "पूर्णांकः" => {
+            Some(TokenKind::ReservedKeyword("int".to_string()))
+        }
         "दशमलव" => Some(TokenKind::ReservedKeyword("float".to_string())),
         "सत्यअसत्य" => Some(TokenKind::ReservedKeyword("bool".to_string())),
         _ => None,
@@ -150,9 +154,7 @@ pub fn translate_error_hi(message: &str) -> String {
 
     let body = match rest {
         "division by zero" => "शून्य से भाग नहीं दिया जा सकता".to_string(),
-        "condition must be a boolean" => {
-            "शर्त सत्य/असत्य (boolean) होनी चाहिए".to_string()
-        }
+        "condition must be a boolean" => "शर्त सत्य/असत्य (boolean) होनी चाहिए".to_string(),
         "integer overflow" => "पूर्णांक सीमा से बाहर हो गया".to_string(),
         "list index must be an integer" => "सूची सूचकांक पूर्णांक होना चाहिए".to_string(),
         "list index must not be negative" => "सूची सूचकांक ऋणात्मक नहीं हो सकता".to_string(),
@@ -189,9 +191,7 @@ pub fn translate_error_hi(message: &str) -> String {
             let name = &s[..s.len() - " returned the wrong type".len()];
             format!("{name} ने गलत प्रकार का मान लौटाया")
         }
-        s if s.contains("maximum nesting depth") => {
-            "अधिकतम नेस्टिंग गहराई पार हो गई".to_string()
-        }
+        s if s.contains("maximum nesting depth") => "अधिकतम नेस्टिंग गहराई पार हो गई".to_string(),
         s if s.contains("maximum function call depth") => {
             "अधिकतम फलन कॉल गहराई पार हो गई".to_string()
         }

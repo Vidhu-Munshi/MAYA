@@ -10,7 +10,9 @@ use maya::{
 };
 
 fn source_uses_hindi(source: &str) -> bool {
-    source.chars().any(|c| ('\u{0900}'..='\u{097F}').contains(&c))
+    source
+        .chars()
+        .any(|c| ('\u{0900}'..='\u{097F}').contains(&c))
 }
 
 fn print_error(error: &str, hindi: bool) {

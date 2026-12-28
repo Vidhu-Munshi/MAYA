@@ -119,7 +119,10 @@ impl Variables {
     }
 
     pub(crate) fn take_global_values(&mut self) -> HashMap<String, Value> {
-        self.scopes.first_mut().map(std::mem::take).unwrap_or_default()
+        self.scopes
+            .first_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     pub(crate) fn replace_global_values(&mut self, values: HashMap<String, Value>) {

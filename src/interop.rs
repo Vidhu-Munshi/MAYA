@@ -61,16 +61,12 @@ pub(crate) fn call_time(name: &str, args: &[Value]) -> Result<Value, String> {
 
 pub(crate) fn call_io(name: &str, args: &[Value]) -> Result<Value, String> {
     match (name, args) {
-        ("read", [Value::String(path)]) => {
-            std::fs::read_to_string(path)
-                .map(Value::String)
-                .map_err(|err| format!("cannot read '{path}': {err}"))
-        }
-        ("write", [Value::String(path), Value::String(content)]) => {
-            std::fs::write(path, content)
-                .map(|()| Value::Boolean(true))
-                .map_err(|err| format!("cannot write '{path}': {err}"))
-        }
+        ("read", [Value::String(path)]) => std::fs::read_to_string(path)
+            .map(Value::String)
+            .map_err(|err| format!("cannot read '{path}': {err}")),
+        ("write", [Value::String(path), Value::String(content)]) => std::fs::write(path, content)
+            .map(|()| Value::Boolean(true))
+            .map_err(|err| format!("cannot write '{path}': {err}")),
         ("exists", [Value::String(path)]) => {
             Ok(Value::Boolean(std::path::Path::new(path).exists()))
         }
@@ -80,9 +76,9 @@ pub(crate) fn call_io(name: &str, args: &[Value]) -> Result<Value, String> {
 
 pub(crate) fn call_env(name: &str, args: &[Value]) -> Result<Value, String> {
     match (name, args) {
-        ("get", [Value::String(key)]) => Ok(std::env::var(key)
-            .map(Value::String)
-            .unwrap_or(Value::Null)),
+        ("get", [Value::String(key)]) => {
+            Ok(std::env::var(key).map(Value::String).unwrap_or(Value::Null))
+        }
         ("set", [Value::String(key), value]) => {
             std::env::set_var(key, value.to_string());
             Ok(Value::Boolean(true))
@@ -113,10 +109,25 @@ pub(crate) fn call_python(name: &str, args: &[Value]) -> Result<Value, String> {
                 && !package.starts_with('-')
                 && package.bytes().all(|b| {
                     b.is_ascii_alphanumeric()
-                        || matches!(b, b'.' | b'_' | b'-' | b'<' | b'>' | b'=' | b'!' | b'~' | b',' | b'[' | b']')
+                        || matches!(
+                            b,
+                            b'.' | b'_'
+                                | b'-'
+                                | b'<'
+                                | b'>'
+                                | b'='
+                                | b'!'
+                                | b'~'
+                                | b','
+                                | b'['
+                                | b']'
+                        )
                 });
             if !valid_spec {
-                return Err("python.install expects a valid PyPI package spec (no URLs, paths, or flags)".to_string());
+                return Err(
+                    "python.install expects a valid PyPI package spec (no URLs, paths, or flags)"
+                        .to_string(),
+                );
             }
             let out = python_command()
                 .args(["-m", "pip", "install", package])
@@ -233,7 +244,9 @@ fn run_python(script: &str, args: &[&str]) -> Result<String, String> {
             Err(e) => last_err = e.to_string(),
         }
     }
-    Err(format!("python interpreter not found (set MAYA_PYTHON env var if needed): {last_err}"))
+    Err(format!(
+        "python interpreter not found (set MAYA_PYTHON env var if needed): {last_err}"
+    ))
 }
 
 fn ps_escape(s: &str) -> String {
@@ -349,7 +362,13 @@ pub(crate) fn value_to_json(value: &Value) -> Result<String, String> {
         Value::Dict(map) => {
             let parts = map
                 .iter()
-                .map(|(k, v)| Ok(format!("{}:{}", value_to_json(&Value::String(k.clone()))?, value_to_json(v)?)))
+                .map(|(k, v)| {
+                    Ok(format!(
+                        "{}:{}",
+                        value_to_json(&Value::String(k.clone()))?,
+                        value_to_json(v)?
+                    ))
+                })
                 .collect::<Result<Vec<_>, String>>()?;
             Ok(format!("{{{}}}", parts.join(",")))
         }
@@ -462,7 +481,9 @@ impl<'a> JsonParser<'a> {
                             let unit = self.parse_hex4()?;
                             if (0xD800..=0xDBFF).contains(&unit) {
                                 if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
-                                    return Err("unpaired high surrogate in JSON string".to_string());
+                                    return Err(
+                                        "unpaired high surrogate in JSON string".to_string()
+                                    );
                                 }
                                 self.pos += 2;
                                 let low = self.parse_hex4()?;
@@ -500,7 +521,10 @@ impl<'a> JsonParser<'a> {
     fn parse_number(&mut self) -> Result<Value, String> {
         let start = self.pos;
         while self.pos < self.bytes.len()
-            && matches!(self.bytes[self.pos], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+            && matches!(
+                self.bytes[self.pos],
+                b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+            )
         {
             self.pos += 1;
         }

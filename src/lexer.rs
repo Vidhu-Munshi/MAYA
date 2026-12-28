@@ -384,7 +384,9 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
                 }
                 let mut is_float = false;
                 if chars.get(i) == Some(&'.')
-                    && chars.get(i + 1).is_some_and(|&next| to_ascii_digit(next).is_some())
+                    && chars
+                        .get(i + 1)
+                        .is_some_and(|&next| to_ascii_digit(next).is_some())
                 {
                     is_float = true;
                     text.push('.');
@@ -403,7 +405,10 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, String> {
                         }
                         _ => None,
                     };
-                    if chars.get(exp).is_some_and(|&next| to_ascii_digit(next).is_some()) {
+                    if chars
+                        .get(exp)
+                        .is_some_and(|&next| to_ascii_digit(next).is_some())
+                    {
                         is_float = true;
                         text.push('e');
                         if let Some(s) = sign {

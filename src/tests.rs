@@ -10,10 +10,7 @@ fn supports_modulo_logical_operators_short_circuit_and_scientific_notation() {
         print(true || (1 / 0 == 0));
         print(1e-2 + 2.5E2);
     "#;
-    assert_eq!(
-        run(source).unwrap(),
-        "1\n1.5\ntrue\nfalse\ntrue\n250.01\n"
-    );
+    assert_eq!(run(source).unwrap(), "1\n1.5\ntrue\nfalse\ntrue\n250.01\n");
 }
 
 #[test]
@@ -148,24 +145,17 @@ fn runs_c_and_hindi_entry_functions() {
         run(r#"int main() { print("कार्यक्रम"); return 0; }"#).unwrap(),
         "कार्यक्रम\n"
     );
-    assert_eq!(
-        run(r#"void main() { print("खेल"); }"#).unwrap(),
-        "खेल\n"
-    );
+    assert_eq!(run(r#"void main() { print("खेल"); }"#).unwrap(), "खेल\n");
     assert_eq!(
         run(r#"पूर्णांक मुख्य() { दर्शय("मुख्य"); प्रत्यर्पय 0; }"#).unwrap(),
         "मुख्य\n"
     );
-    assert_eq!(
-        run(r#"main() { print("plain"); }"#).unwrap(),
-        "plain\n"
-    );
+    assert_eq!(run(r#"main() { print("plain"); }"#).unwrap(), "plain\n");
 }
 
 #[test]
 fn runs_hindi_sanskrit_keyword_aliases() {
-    let output = run(
-        r#"परिवर्त्य गणना = 0;
+    let output = run(r#"परिवर्त्य गणना = 0;
 यावत् (गणना < 3) {
     दर्शय(गणना);
     गणना = गणना + 1;
@@ -174,8 +164,7 @@ fn runs_hindi_sanskrit_keyword_aliases() {
     प्रत्यर्पय क + ख;
 }
 परिवर्त्य उत्तर = योग(10, 20);
-दर्शय("योग:", उत्तर);"#,
-    )
+दर्शय("योग:", उत्तर);"#)
     .unwrap();
     assert_eq!(output, "0\n1\n2\nयोग: 30\n");
 }
@@ -334,9 +323,11 @@ fn blocks_external_interop_in_sandbox_and_checks_explicit_types() {
         print(greet("MAYA"), first([9, 8]), echo(true));
     "#;
     assert_eq!(run(typed).unwrap(), "MAYA 9 true\n");
-    assert!(run(r#"def greet(string name) { return name; } print(greet(1));"#)
-        .unwrap_err()
-        .contains("wrong type"));
+    assert!(
+        run(r#"def greet(string name) { return name; } print(greet(1));"#)
+            .unwrap_err()
+            .contains("wrong type")
+    );
 }
 
 #[test]
@@ -384,23 +375,19 @@ fn supports_inheritance_access_modifiers_and_interfaces() {
         print(s.name, s.label(), s.role());
     "#;
     assert_eq!(run(source).unwrap(), "Vidhu ok student\n");
-    assert!(run(
-        r#"
+    assert!(run(r#"
         class Secret {
             private def hidden(): int { return 1; }
         }
         x = new Secret();
         print(x.hidden());
-        "#
-    )
+        "#)
     .unwrap_err()
     .contains("is private"));
-    assert!(run(
-        r#"
+    assert!(run(r#"
         interface I { def run(); }
         class Broken implements I {}
-        "#
-    )
+        "#)
     .unwrap_err()
     .contains("must implement method 'run'"));
 }
@@ -435,7 +422,9 @@ fn repl_session_remembers_variables_functions_and_multiline_code() {
     let (_, iface_res) = session.eval("interface HasLabel { def label(): string; }");
     assert!(iface_res.is_ok());
     let (_, bad_cls) = session.eval("class Empty implements HasLabel {}");
-    assert!(bad_cls.unwrap_err().contains("must implement method 'label'"));
+    assert!(bad_cls
+        .unwrap_err()
+        .contains("must implement method 'label'"));
     let (_, good_cls) =
         session.eval("class Good implements HasLabel { def label(): string { return \"hi\"; } }");
     assert!(good_cls.is_ok());
@@ -658,7 +647,10 @@ fn reports_line_numbers_for_runtime_errors_in_interpreter_and_vm() {
     );
 
     let cond = "x = 1;\nif (x) {\n    print(1);\n}\n";
-    assert_eq!(run(cond).unwrap_err(), "line 2: condition must be a boolean");
+    assert_eq!(
+        run(cond).unwrap_err(),
+        "line 2: condition must be a boolean"
+    );
     assert_eq!(
         crate::run_vm(cond, &crate::RuntimeConfig::default()).unwrap_err(),
         "line 2: condition must be a boolean"
@@ -689,9 +681,7 @@ fn rejects_long_else_if_operator_and_index_member_chains() {
     for i in 1..=200 {
         else_if.push_str(&format!(" else if (false) {{ print({i}); }}"));
     }
-    assert!(run(&else_if)
-        .unwrap_err()
-        .contains("maximum nesting depth"));
+    assert!(run(&else_if).unwrap_err().contains("maximum nesting depth"));
 
     let op_chain = format!("x = {};", vec!["1"; 200].join("+"));
     assert!(run(&op_chain)
@@ -770,7 +760,8 @@ fn json_roundtrips_hindi_escapes_surrogates_and_utf8() {
         json_to_value(r#""नमस्ते\tदुनिया""#).unwrap(),
         Value::String("नमस्ते\tदुनिया".to_string())
     );
-    let encoded = value_to_json(&Value::String("a\tb\rc\nd\u{08}\u{0C}\u{01}".to_string())).unwrap();
+    let encoded =
+        value_to_json(&Value::String("a\tb\rc\nd\u{08}\u{0C}\u{01}".to_string())).unwrap();
     assert_eq!(encoded, r#""a\tb\rc\nd\b\f\u0001""#);
     assert_eq!(
         json_to_value(&encoded).unwrap(),
@@ -797,13 +788,17 @@ fn loads_classes_and_interfaces_from_imported_module() {
 
 #[test]
 fn preserves_output_printed_before_runtime_error() {
-    let (out, res) =
-        crate::run_source_with_output("print(\"before\"); x = 1 / 0;", &crate::RuntimeConfig::default());
+    let (out, res) = crate::run_source_with_output(
+        "print(\"before\"); x = 1 / 0;",
+        &crate::RuntimeConfig::default(),
+    );
     assert_eq!(out, "before\n");
     assert!(res.unwrap_err().contains("division by zero"));
 
-    let (vm_out, vm_res) =
-        crate::run_vm_with_output("print(\"vm_before\"); x = 1 / 0;", &crate::RuntimeConfig::default());
+    let (vm_out, vm_res) = crate::run_vm_with_output(
+        "print(\"vm_before\"); x = 1 / 0;",
+        &crate::RuntimeConfig::default(),
+    );
     assert_eq!(vm_out, "vm_before\n");
     assert!(vm_res.unwrap_err().contains("division by zero"));
 }
@@ -980,16 +975,14 @@ fn supports_super_calls_and_private_fields() {
         print(c.read());
     "#;
     assert_eq!(run(source).unwrap(), "42\n");
-    assert!(run(
-        r#"
+    assert!(run(r#"
         class Box {
             private secret;
             def init(v: int) { this.secret = v; }
         }
         b = new Box(9);
         print(b.secret);
-        "#
-    )
+        "#)
     .unwrap_err()
     .contains("is private"));
 }

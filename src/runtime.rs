@@ -242,22 +242,19 @@ impl Runtime {
             self.consume_step().map_err(|err| with_line(err, line))?;
 
             let result = match &spanned.stmt {
-                Stmt::Let(name, expr) => {
-                    self.evaluate(expr, variables).map(|value| {
-                        variables.declare(name, value);
-                        None
-                    })
-                }
-                Stmt::Assign(name, expr) => {
-                    self.evaluate(expr, variables).map(|value| {
-                        variables.assign(name, value);
-                        None
-                    })
-                }
+                Stmt::Let(name, expr) => self.evaluate(expr, variables).map(|value| {
+                    variables.declare(name, value);
+                    None
+                }),
+                Stmt::Assign(name, expr) => self.evaluate(expr, variables).map(|value| {
+                    variables.assign(name, value);
+                    None
+                }),
                 Stmt::AssignIndex(target, index_exprs, value_expr) => (|| {
                     if index_exprs.len() == 1 {
                         if let Some(Value::Dict(mut map)) = variables.get(target).cloned() {
-                            let Value::String(key) = self.evaluate(&index_exprs[0], variables)? else {
+                            let Value::String(key) = self.evaluate(&index_exprs[0], variables)?
+                            else {
                                 return Err("dictionary key must be a string".to_string());
                             };
                             let value = self.evaluate(value_expr, variables)?;
@@ -338,7 +335,8 @@ impl Runtime {
                                 }
                             }
                         } else {
-                            write!(self.output, "{value}").expect("writing to a String cannot fail");
+                            write!(self.output, "{value}")
+                                .expect("writing to a String cannot fail");
                         }
                     }
                     self.output.push('\n');
@@ -400,10 +398,9 @@ impl Runtime {
                 } => (|| {
                     let items = match self.evaluate(iterable, variables)? {
                         Value::List(items) => items,
-                        Value::String(s) => s
-                            .chars()
-                            .map(|ch| Value::String(ch.to_string()))
-                            .collect(),
+                        Value::String(s) => {
+                            s.chars().map(|ch| Value::String(ch.to_string())).collect()
+                        }
                         Value::Dict(map) => {
                             let mut keys: Vec<_> = map.into_keys().collect();
                             keys.sort();
@@ -539,8 +536,14 @@ impl Runtime {
                     if method_fn.is_private {
                         return Err(format!("method '{class_name}.{member}' is private"));
                     }
-                    let (return_val, _) =
-                        self.invoke_method(&class_name, &method_fn, receiver_val, values, variables, false)?;
+                    let (return_val, _) = self.invoke_method(
+                        &class_name,
+                        &method_fn,
+                        receiver_val,
+                        values,
+                        variables,
+                        false,
+                    )?;
                     return Ok(return_val);
                 }
                 Err("method calls require an object or estimator receiver".to_string())
@@ -548,7 +551,11 @@ impl Runtime {
             Expr::Member(receiver, member) => {
                 let is_this = matches!(receiver.as_ref(), Expr::Variable(n) if n == "this");
                 let receiver = self.evaluate(receiver, variables)?;
-                if let Value::Object { ref class_name, ref fields } = receiver {
+                if let Value::Object {
+                    ref class_name,
+                    ref fields,
+                } = receiver
+                {
                     if !is_this && self.is_private_field(class_name, member) {
                         return Err(format!("field '{class_name}.{member}' is private"));
                     }
@@ -603,7 +610,9 @@ impl Runtime {
                     .classes
                     .get(&cur_class)
                     .and_then(|c| c.parent.clone())
-                    .ok_or_else(|| format!("class '{cur_class}' has no parent class for 'super'"))?;
+                    .ok_or_else(|| {
+                        format!("class '{cur_class}' has no parent class for 'super'")
+                    })?;
                 let method_fn = self
                     .find_class_method(&parent, method)
                     .ok_or_else(|| format!("parent class '{parent}' has no method '{method}'"))?;
@@ -880,13 +889,15 @@ impl Runtime {
     fn call_thread(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
         match (name, args) {
             ("parallel", [Value::List(fn_names)]) => {
-                let names = fn_names
-                    .iter()
-                    .map(|v| match v {
-                        Value::String(s) => Ok(s.clone()),
-                        _ => Err("thread.parallel expects a list of function name strings".to_string()),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                let names =
+                    fn_names
+                        .iter()
+                        .map(|v| match v {
+                            Value::String(s) => Ok(s.clone()),
+                            _ => Err("thread.parallel expects a list of function name strings"
+                                .to_string()),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
                 if self.thread_depth >= self.max_thread_depth {
                     return Err(format!(
                         "maximum thread nesting depth ({}) exceeded",
@@ -896,7 +907,10 @@ impl Runtime {
                 let spawn_count = names.len();
                 let mut active = self.active_threads.load(Ordering::Relaxed);
                 loop {
-                    let Some(next) = active.checked_add(spawn_count).filter(|&n| n <= self.max_threads) else {
+                    let Some(next) = active
+                        .checked_add(spawn_count)
+                        .filter(|&n| n <= self.max_threads)
+                    else {
                         return Err(format!(
                             "maximum thread count ({}) exceeded",
                             self.max_threads
@@ -960,13 +974,14 @@ impl Runtime {
                     handles
                         .into_iter()
                         .map(|handle| {
-                            handle
-                                .join()
-                                .unwrap_or_else(|_| (Err("worker thread panicked".to_string()), String::new()))
+                            handle.join().unwrap_or_else(|_| {
+                                (Err("worker thread panicked".to_string()), String::new())
+                            })
                         })
                         .collect::<Vec<_>>()
                 });
-                self.active_threads.fetch_sub(spawn_count, Ordering::Relaxed);
+                self.active_threads
+                    .fetch_sub(spawn_count, Ordering::Relaxed);
                 let mut results = Vec::with_capacity(outputs.len());
                 let mut first_error = None;
                 for (result, worker_out) in outputs {
@@ -1088,7 +1103,8 @@ impl Runtime {
             .cloned()
             .ok_or_else(|| format!("undefined variable '{receiver_name}'"))?;
         match current {
-            Value::List(mut items) if matches!(method, "append" | "जोड़ो" | "जो\u{095C}ो") => {
+            Value::List(mut items) if matches!(method, "append" | "जोड़ो" | "जो\u{095C}ो") =>
+            {
                 if arguments.len() != 1 {
                     return Err("append() expects one value".to_string());
                 }
@@ -1105,8 +1121,14 @@ impl Runtime {
                 if method_fn.is_private && receiver_name != "this" {
                     return Err(format!("method '{class_name}.{method}' is private"));
                 }
-                let (return_val, updated_this) =
-                    self.invoke_method(&class_name, &method_fn, current, arguments, variables, false)?;
+                let (return_val, updated_this) = self.invoke_method(
+                    &class_name,
+                    &method_fn,
+                    current,
+                    arguments,
+                    variables,
+                    false,
+                )?;
                 variables.assign(receiver_name, updated_this);
                 Ok(return_val)
             }
@@ -1127,9 +1149,13 @@ impl Runtime {
             Value::LogisticEstimator(model) => {
                 self.call_logistic_method(receiver_name, method_alias, arguments, variables, model)
             }
-            Value::GaussianNbEstimator(model) => {
-                self.call_gaussian_nb_method(receiver_name, method_alias, arguments, variables, model)
-            }
+            Value::GaussianNbEstimator(model) => self.call_gaussian_nb_method(
+                receiver_name,
+                method_alias,
+                arguments,
+                variables,
+                model,
+            ),
             _ => Err(format!(
                 "'{receiver_name}' does not support method '{method}'"
             )),

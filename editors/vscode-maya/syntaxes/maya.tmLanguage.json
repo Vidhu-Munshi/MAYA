@@ -1,0 +1,30 @@
+{
+  "scopeName": "source.maya",
+  "patterns": [
+    { "name": "comment.line.double-slash.maya", "match": "//.*$" },
+    { "name": "comment.line.number-sign.maya", "match": "#.*$" },
+    { "name": "comment.block.maya", "begin": "/\\*", "end": "\\*/" },
+    {
+      "name": "string.quoted.double.maya",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [{ "name": "constant.character.escape.maya", "match": "\\\\." }]
+    },
+    {
+      "name": "constant.numeric.maya",
+      "match": "\\b[0-9०-९]+(\\.[0-9०-९]+)?([eE][+-]?[0-9०-९]+)?\\b"
+    },
+    {
+      "name": "constant.language.maya",
+      "match": "\\b(true|false|null|सत्य|असत्य|शून्यम्)\\b"
+    },
+    {
+      "name": "keyword.control.maya",
+      "match": "\\b(if|else|while|do|for|in|try|catch|throw|break|continue|return|import|from|as|def|let|class|extends|implements|interface|private|public|new|this|super|print|यदि|अन्यथा|यावत्|करो|प्रत्येक|प्रत्येकम्|में|प्रयास|पकड़|फेंक|विरम|प्रवर्तय|प्रत्यर्पय|वापस|आयातय|से|जैसे|फलनम्|फलन|परिवर्त्य|वर्ग|विस्तार|कार्यान्वयन|अंतरापृष्ठ|निजी|सार्वजनिक|नव|स्व|पितृ|दर्शय|छापय|और|या|नहीं)\\b"
+    },
+    {
+      "name": "storage.type.maya",
+      "match": "\\b(int|float|double|bool|void|string|list|any|पूर्णांक|पूर्णांकः|दशमलव|सत्यअसत्य|शून्य|पाठ|सूची|कुछभी)\\b"
+    }
+  ]
+}

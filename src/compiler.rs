@@ -126,7 +126,11 @@ fn compile_stmt(
                 compile_expr(idx_expr, line, chunk)?;
             }
             compile_expr(value, line, chunk)?;
-            emit(chunk, OpCode::StoreIndex(target.clone(), indices.len()), line);
+            emit(
+                chunk,
+                OpCode::StoreIndex(target.clone(), indices.len()),
+                line,
+            );
         }
         Stmt::Print(exprs) => {
             for expr in exprs {
@@ -232,7 +236,9 @@ fn compile_stmt(
         | Stmt::ForIn { .. }
         | Stmt::TryCatch { .. }
         | Stmt::Throw(_) => {
-            return Err("statement not yet supported by bytecode compiler (use interpreter)".to_string())
+            return Err(
+                "statement not yet supported by bytecode compiler (use interpreter)".to_string(),
+            )
         }
     }
     Ok(())
@@ -308,7 +314,11 @@ fn compile_expr(expr: &Expr, line: usize, chunk: &mut Chunk) -> Result<(), Strin
             }
             emit(chunk, OpCode::Call(name.clone(), args.len()), line);
         }
-        _ => return Err("expression not yet supported by bytecode compiler (use interpreter)".to_string()),
+        _ => {
+            return Err(
+                "expression not yet supported by bytecode compiler (use interpreter)".to_string(),
+            )
+        }
     }
     Ok(())
 }
@@ -400,7 +410,9 @@ pub(crate) fn execute_into(
                     }
                 }),
             OpCode::StoreIndex(name, count) => (|| {
-                let value = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
+                let value = stack
+                    .pop()
+                    .ok_or_else(|| "VM stack underflow".to_string())?;
                 let start = stack.len().checked_sub(count).ok_or("VM stack underflow")?;
                 let raw_indices = stack.split_off(start);
                 let mut indices = Vec::with_capacity(count);
@@ -422,13 +434,19 @@ pub(crate) fn execute_into(
                 assign_nested_index(target, &indices, value, &name)
             })(),
             OpCode::Binary(op) => (|| {
-                let right = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
-                let left = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
+                let right = stack
+                    .pop()
+                    .ok_or_else(|| "VM stack underflow".to_string())?;
+                let left = stack
+                    .pop()
+                    .ok_or_else(|| "VM stack underflow".to_string())?;
                 stack.push(evaluate_binary(left, op, right)?);
                 Ok(())
             })(),
             OpCode::Neg => (|| {
-                let val = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
+                let val = stack
+                    .pop()
+                    .ok_or_else(|| "VM stack underflow".to_string())?;
                 match val {
                     Value::Integer(n) => {
                         stack.push(Value::Integer(n.checked_neg().ok_or("integer overflow")?))
@@ -439,7 +457,9 @@ pub(crate) fn execute_into(
                 Ok(())
             })(),
             OpCode::Not => (|| {
-                let val = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
+                let val = stack
+                    .pop()
+                    .ok_or_else(|| "VM stack underflow".to_string())?;
                 stack.push(Value::Boolean(!truthy(val)?));
                 Ok(())
             })(),
@@ -466,7 +486,9 @@ pub(crate) fn execute_into(
                 Ok(())
             }
             OpCode::JumpIfFalse(target) => (|| {
-                let cond = stack.pop().ok_or_else(|| "VM stack underflow".to_string())?;
+                let cond = stack
+                    .pop()
+                    .ok_or_else(|| "VM stack underflow".to_string())?;
                 if !truthy(cond)? {
                     frame.ip = target;
                 }
@@ -515,7 +537,9 @@ pub(crate) fn execute_into(
                 if let Some(expected) = finished.return_type {
                     if !value_matches_type(&ret, expected) {
                         let fname = finished.func_name.unwrap_or_default();
-                        let err_line = frames.last().map_or(line, |f| f.lines[f.ip.saturating_sub(1)]);
+                        let err_line = frames
+                            .last()
+                            .map_or(line, |f| f.lines[f.ip.saturating_sub(1)]);
                         return Err(with_line(
                             format!("function '{fname}' returned the wrong type"),
                             err_line,
